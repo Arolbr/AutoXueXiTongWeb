@@ -1,0 +1,339 @@
+"""superstar ↔ Java 的 JSONL 桥。
+
+控制台交互（验证码、人脸/扫码）全部搬到这里，转成事件推给前端：
+
+命令（Java → Python，stdin，一行一条）
+    {"cmd":"start","config":"<config.ini 文本>"}
+    {"cmd":"login","username":"...","password":"..."}
+    {"cmd":"captcha","value":"ab3d"}        ← 前端弹窗提交的验证码
+    {"cmd":"stop"}
+
+事件（Python → Java，stdout，一行一条）
+    {"type":"hello","version":"Kanade-1.34 version"}
+    {"type":"lane","lane":"video","title":"...","ratio":0.42,"done":3,"fail":0,"pending":2,"detail":""}
+    {"type":"log","level":"INFO","code":"","msg":"..."}
+    {"type":"captcha","image":"<base64 png>","attempt":1,"timeout":120}
+    {"type":"scan","reason":"face","image":"<base64 png>","tip":"请用学习通 App 扫码/完成人脸"}
+    {"type":"login","ok":true,"name":"谭建宇","uid":"..."}
+    {"type":"task","status":"finished","report":{...}}
+"""
+from __future__ import annotations
+
+import base64
+import json
+import os
+import queue
+import sys
+import tempfile
+import threading
+from pathlib import Path
+
+SUPERSTAR_DIR = os.environ.get("SUPERSTAR_HOME", r"R:\SuperStar")
+if SUPERSTAR_DIR not in sys.path:
+    sys.path.insert(0, SUPERSTAR_DIR)
+
+from superstar import version_label                     # noqa: E402
+from superstar import ui as ui_state                    # noqa: E402
+from superstar.captcha import set_prompt_hook           # noqa: E402
+from superstar.config import load                       # noqa: E402
+from superstar.logger import get, setup                 # noqa: E402
+from superstar.runner import Runner                     # noqa: E402
+
+_OUT = sys.stdout
+_LOCK = threading.Lock()
+_CAPTCHA_Q: "queue.Queue[str]" = queue.Queue()
+_WORKER: threading.Thread | None = None
+
+
+def emit(**event) -> None:
+    with _LOCK:
+        _OUT.write(json.dumps(event, ensure_ascii=False) + "\n")
+        _OUT.flush()
+
+
+# ---------------------------------------------------------------- 日志桥 ----
+def _attach_log_bridge() -> None:
+    import logging
+
+    handler = logging.Handler()
+    handler.setLevel(logging.DEBUG)
+
+    def _emit(record: logging.LogRecord) -> None:
+        try:
+            msg = record.getMessage()
+            emit(type="log", level=record.levelname,
+                 code=getattr(record, "code", "") or "", msg=msg[:2000])
+            # 人脸/扫码：学习通要求手机 App 完成，网页端改为弹二维码
+            if "人脸" in msg or "扫码" in msg:
+                # 人脸/二维码页常常是异步渲染的：第一张截图可能还是空白。
+                # 这里等一下再截，最多试 3 次，取第一张非空的。
+                shot = ""
+                try:
+                    import time as _t
+
+                    from superstar.browser import FACE_PLAYER, LAST_ACTIVE
+
+                    player = FACE_PLAYER or LAST_ACTIVE
+                    for _ in range(6):
+                        _t.sleep(1.5)
+                        player = FACE_PLAYER or LAST_ACTIVE or player
+                        if player is not None:
+                            shot = player.screenshot_page()
+                        if shot:
+                            break
+                except Exception:
+                    shot = ""
+                emit(type="scan", reason="face", tip=msg[:200], image=shot)
+        except Exception:  # noqa: BLE001
+            pass
+
+    handler.emit = _emit  # type: ignore[method-assign]
+    logging.getLogger("superstar").addHandler(handler)
+
+
+# ---------------------------------------------------------------- 验证码钩子 ----
+def _captcha_hook(img: bytes, attempt: int, timeout: float):  # noqa: ANN001
+    """自动识别失败后：把图推给前端弹窗，等用户回传。"""
+    emit(type="captcha", image=base64.b64encode(img).decode("ascii"),
+         attempt=attempt, timeout=int(timeout))
+    try:
+        value = _CAPTCHA_Q.get(timeout=timeout)
+    except queue.Empty:
+        return "", True
+    return value, False
+
+
+# ---------------------------------------------------------------- UI 桥 ----
+def _pump_ui(stop: threading.Event, enabled: dict | None = None) -> None:
+    enabled = enabled or {}
+    last: dict[str, tuple] = {}
+    while not stop.wait(0.25):
+        try:
+            with ui_state.STATE.lock:
+                snapshot = {k: dict(v) for k, v in ui_state.STATE.lanes.items()}
+            for lane, st in snapshot.items():
+                on = bool(enabled.get(lane, True))
+                key = (st.get("title"), round(float(st.get("ratio") or 0), 3),
+                       st.get("done"), st.get("fail"), st.get("pending"), on)
+                if last.get(lane) == key:
+                    continue
+                last[lane] = key
+                pending = st.get("pending")
+                try:
+                    pending = int(pending)
+                except Exception:  # noqa: BLE001
+                    pending = 0
+                if pending < 0:
+                    pending = 0          # -1 是"未设置"的内部值，别直接发给前端
+                if not on:
+                    # 没勾选的板块：明确告诉前端"未启用"，别显示成"等待中"
+                    emit(type="lane", lane=lane, title="", ratio=0.0, done=0, fail=0,
+                         pending=0, detail="", enabled=False)
+                    continue
+                emit(type="lane", lane=lane, title=st.get("title") or "",
+                     ratio=float(st.get("ratio") or 0), done=st.get("done") or 0,
+                     fail=st.get("fail") or 0, pending=pending,
+                     detail=st.get("detail") or "", enabled=True)
+        except Exception:  # noqa: BLE001
+            continue
+
+
+def _report_dict(rep) -> dict:  # noqa: ANN001
+    try:
+        return {"courses": [
+            {"key": c.key, "title": c.title, "chapters_done": c.chapters_done,
+             "video": c.video_done, "doc": c.doc_done, "book": c.book_done,
+             "quiz": c.quiz_done, "elapsed": c.elapsed}
+            for c in getattr(rep, "courses", [])
+        ]}
+    except Exception:  # noqa: BLE001
+        return {}
+
+
+def _login_error_text(exc: BaseException) -> str:
+    """登录失败的展示文本：优先学习通/登录模块给出的原话，别叠内部类型名。"""
+    msg = str(exc).strip()
+    if not msg:
+        return f"{type(exc).__name__}（无消息）"
+    # LoginError 的消息本身就是「登录失败: 原因」这种可读形态
+    if type(exc).__name__ == "LoginError":
+        return msg
+    return f"{type(exc).__name__}: {msg}"
+
+
+# ---------------------------------------------------------------- 登录 ----
+def do_courses(cookie_file: str = "") -> None:
+    """拉“进行中的课程”，给前端做多选下拉。
+
+    注意：这里可能没有 config.ini（服务端 CWD 是 backend/），
+    所以拿不到配置时退回默认 Config，只覆盖 cookie 与账号。
+    """
+    try:
+        from superstar.api import ChaoxingAPI
+        from superstar.config import Config
+        from superstar.http import ChaoxingSession
+
+        try:
+            cfg = load(None)
+        except Exception:  # noqa: BLE001
+            cfg = Config()
+        if cookie_file:
+            cfg.storage.cookie_file = Path(cookie_file)
+            try:
+                raw = json.loads(Path(cookie_file).read_text(encoding="utf-8"))
+                cfg.account.username = raw.get("_username") or cfg.account.username
+            except Exception:  # noqa: BLE001
+                pass
+        session = ChaoxingSession(cfg)
+        api = ChaoxingAPI(session, cfg)
+        items = [{"key": c.key, "title": c.title} for c in api.list_courses()]
+        emit(type="courses", items=items)
+    except BaseException as exc:  # noqa: BLE001
+        emit(type="courses", items=[], error=str(exc)[:300])
+
+
+def do_login(username: str, password: str) -> None:
+    """直接用学习通账号登录，返回用户名与 cookie 归属（与学习通同一套逻辑）。"""
+    try:
+        from superstar.config import Config
+        from superstar.http import ChaoxingSession
+        from superstar.login import Login
+
+        try:
+            cfg = load(None)
+        except Exception:            # 服务端 CWD 没有 config.ini，用默认配置
+            cfg = Config()
+        cfg.account.username = username
+        cfg.account.password = password
+        cfg.storage.cookie_file = Path(tempfile.mkdtemp(prefix="ss-login-")) / "cookies.json"
+
+        session = ChaoxingSession(cfg)
+        info = Login(session, cfg).run(force=True) or {}
+        name = info.get("name") or info.get("nick") or info.get("uname") or username
+        uid = session.s.cookies.get("_uid", "")
+        cookies = {k: v for k, v in session.s.cookies.items()}
+        emit(type="login", ok=True, name=name, username=username, uid=uid, cookies=cookies)
+    except BaseException as exc:  # noqa: BLE001
+        import traceback
+
+        tb = traceback.format_exc().strip().splitlines()
+        detail = " | ".join(tb[-4:])[:400] if tb else ""
+        emit(type="login", ok=False,
+             error=_login_error_text(exc),
+             detail=detail,
+             code=getattr(exc, "code", "E1002"))
+
+
+# ---------------------------------------------------------------- 跑一轮 ----
+def run_once(config_text: str) -> None:
+    tmp = Path(tempfile.mkdtemp(prefix="superstar-"))
+    ini = tmp / "config.ini"
+    ini.write_text(config_text, encoding="utf-8")
+    cfg = load(ini)
+    setup(cfg.storage.log_dir, cfg.storage.log_level, False, 7)   # color=False 防 ANSI 污染
+    # Web 模式：不要往 stdout 打人看的横幅/进度条，也不要重复输出日志
+    #   · Rich Console 置 quiet → 横幅与任何 console().print 都不再出现
+    #   · 移除 stdout 日志 Handler → 只保留文件日志 + 我们的 JSON 事件（否则同一条日志会出现两次）
+    try:
+        import logging
+
+        from rich.console import Console
+
+        from superstar import logger as _logger
+
+        _logger._console = Console(quiet=True)
+        _root = logging.getLogger("superstar")
+        for h in list(_root.handlers):
+            if isinstance(h, logging.StreamHandler) and not isinstance(h, logging.FileHandler):
+                _root.removeHandler(h)
+    except Exception:  # noqa: BLE001
+        pass
+    os.environ["SUPERSTAR_NO_PROGRESS"] = "1"     # 进度条只在网页显示，日志里不要
+    _attach_log_bridge()
+    set_prompt_hook(_captcha_hook)
+
+    emit(type="log", level="INFO", code="", msg=f"启动 {version_label()}")
+    stop = threading.Event()
+    # 哪些板块这次真的启用了：前端据此把没勾的显示成"未启用"，而不是"等待中"
+    enabled = {
+        "video": bool(getattr(cfg.task, "do_video", True)),
+        "doc": bool(getattr(cfg.task, "do_document", True) or getattr(cfg.task, "do_audio", True)),
+        "quiz": bool(getattr(cfg.task, "do_quiz", False)),
+        "hw": bool(getattr(cfg.task, "do_homework", False)),
+    }
+    threading.Thread(target=_pump_ui, args=(stop, enabled), daemon=True).start()
+    try:
+        rep = Runner(cfg).run()
+        emit(type="task", status="finished", report=_report_dict(rep))
+    except BaseException as exc:  # noqa: BLE001
+        emit(type="task", status="failed",
+             code=getattr(exc, "code", "E0000"), error=str(exc)[:500])
+    finally:
+        # 两种模式都没刷过的视频：一次性推给前端弹窗，提示用户自己播
+        try:
+            from superstar.tasks import MANUAL_QUEUE
+
+            if MANUAL_QUEUE:
+                emit(type="manual", items=list(MANUAL_QUEUE))
+                emit(type="log", level="WARN", code="",
+                     msg=f"{len(MANUAL_QUEUE)} 个视频用 api / browser 都没刷过，请手动播放")
+        except Exception:  # noqa: BLE001
+            pass
+        stop.set()
+        # 一轮跑完就退出：否则父进程 reading stdin 会一直等，任务状态永远停在 RUNNING
+        try:
+            sys.stdout.flush()
+        except Exception:  # noqa: BLE001
+            pass
+        os._exit(0)
+
+
+def main() -> int:
+    global _WORKER
+
+    emit(type="hello", version=version_label())
+    for line in sys.stdin:
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            cmd = json.loads(line)
+        except ValueError:
+            continue
+        action = cmd.get("cmd")
+
+        if action == "captcha":
+            _CAPTCHA_Q.put(str(cmd.get("value") or ""))
+        elif action == "start":
+            if _WORKER is not None and _WORKER.is_alive():
+                emit(type="log", level="WARN", code="", msg="已有任务在跑，忽略 start")
+                continue
+            _WORKER = threading.Thread(target=run_once,
+                                       args=(str(cmd.get("config") or ""),), daemon=True)
+            _WORKER.start()
+        elif action == "courses":
+            threading.Thread(target=do_courses,
+                             args=(str(cmd.get("cookie_file") or ""),), daemon=True).start()
+        elif action == "login":
+            threading.Thread(target=do_login,
+                             args=(str(cmd.get("username") or ""),
+                                   str(cmd.get("password") or "")), daemon=True).start()
+        elif action == "deny":
+            # 管理员禁用板块：只停对应泳道，其它继续跑
+            try:
+                from superstar.control import CONTROL
+
+                mods = [str(m).strip().lower() for m in (cmd.get("modules") or [])]
+                now = CONTROL.deny(mods)
+                emit(type="log", level="WARN", code="",
+                     msg="管理员禁用板块: 实际生效=" + (",".join(sorted(now)) or "无"))
+            except Exception as exc:  # noqa: BLE001
+                emit(type="log", level="WARN", code="", msg=f"deny 指令失败: {exc}")
+        elif action == "stop":
+            emit(type="log", level="WARN", code="", msg="收到停止指令，进程退出")
+            return 0
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

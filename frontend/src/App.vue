@@ -1,0 +1,388 @@
+<script setup lang="ts">
+import { onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { isAdminMode, api, setMode, setToken, token } from "./api";
+import { connectUser } from "./ws";
+import TaskDetail from "./views/TaskDetail.vue";
+import TaskList from "./views/TaskList.vue";
+import Admin from "./views/Admin.vue";
+import Login from "./views/Login.vue";
+import Wizard from "./views/Wizard.vue";
+import Advanced from "./views/Advanced.vue";
+
+type Tab = "wizard" | "tasks" | "advanced";
+
+const adminMode = ref(isAdminMode() && !!localStorage.getItem("admin_token"));
+const logged = ref(adminMode.value ? !!localStorage.getItem("admin_token") : !!token());
+const who = ref(adminMode.value
+  ? localStorage.getItem("admin_who") || ""
+  : localStorage.getItem("who") || "");
+const tab = ref<Tab>("wizard");
+const detailId = ref<number | null>(null);
+const kickedNotice = ref(sessionStorage.getItem("kicked") || "");
+
+function onKicked() {
+  kickedNotice.value = sessionStorage.getItem("kicked") || "该账号已在其他设备登录，你已被强制退出";
+  logged.value = false;
+  adminMode.value = false;
+}
+
+onMounted(() => window.addEventListener("ss:kicked", onKicked));
+onBeforeUnmount(() => window.removeEventListener("ss:kicked", onKicked));
+
+// ---- 背景图：直接铺在 body 上，所有页面（含登录页）都吃得到 ----
+/** 只保留 yppp / none；未设置或老版本存的 neko/setu/waifu 一律迁到 yppp */
+function normalizeBg(src: string | null | undefined): string {
+  return src === "none" ? "none" : "yppp";
+}
+const bgSource = ref(normalizeBg(localStorage.getItem("bg_source")));
+const bgNonce = ref(Date.now());
+const bgTip = ref("换一张背景");
+
+/** 图没加载出来时的兜底：根据 seed 变色，保证"点一下"肉眼能看见变化。 */
+function fallbackGradient(seed: number): string {
+  const h1 = 200 + (seed % 55);
+  const h2 = 285 + (seed % 50);
+  return `radial-gradient(1200px 800px at 18% 8%, hsla(${h1},58%,42%,.55), transparent 60%),` +
+    `radial-gradient(900px 700px at 88% 82%, hsla(${h2},52%,36%,.5), transparent 62%),` +
+    `linear-gradient(160deg, #0a0d14, #101520)`;
+}
+
+const bgToast = ref("");
+let toastTimer: number | undefined;
+function toast(text: string) {
+  bgToast.value = text;
+  if (toastTimer) window.clearTimeout(toastTimer);
+  toastTimer = window.setTimeout(() => (bgToast.value = ""), 3000);
+}
+
+function paint(backgroundImage: string, cover = false) {
+  const b = document.body.style;
+  b.backgroundImage = backgroundImage;
+  b.backgroundSize = cover ? "auto, cover" : "auto";
+  b.backgroundPosition = "center";
+  b.backgroundAttachment = "fixed";
+  b.backgroundRepeat = "no-repeat";
+}
+
+function setBgFallback(seed: number) {
+  paint(fallbackGradient(seed));
+}
+
+function setBgImage(url: string) {
+  // 遮罩要够深，否则浅色背景图会把表格和提示文字压得看不清
+  paint(`linear-gradient(rgba(8,10,16,.72), rgba(8,10,16,.86)), url("${url}")`, true);
+}
+
+/** 预加载探测：能加载出来才用，超时就当没拿到（这些 CDN 在部分网络下很慢）。 */
+function probeImage(url: string, ms: number): Promise<boolean> {
+  return new Promise((resolve) => {
+    const img = new Image();
+    const timer = window.setTimeout(() => resolve(false), ms);
+    img.onload = () => { window.clearTimeout(timer); resolve(true); };
+    img.onerror = () => { window.clearTimeout(timer); resolve(false); };
+    img.src = url;
+  });
+}
+
+async function applyBg() {
+  const src = bgSource.value;
+  if (src === "none") {
+    document.body.style.backgroundImage = "";
+    return;
+  }
+  setBgFallback(bgNonce.value);   // 先铺渐变：等比图的时候界面不难看，也保证"有变化"
+  const ctl = new AbortController();
+  const cutoff = window.setTimeout(() => ctl.abort(), 8000);
+  try {
+    const r = await fetch(`/api/bg?source=${encodeURIComponent(src)}&t=${bgNonce.value}`, { signal: ctl.signal });
+    window.clearTimeout(cutoff);
+    if (!r.ok) {
+      toast(`背景接口 ${r.status}：后端可能是旧版本，重启一下后端`);
+      return;
+    }
+    const j: any = await r.json();
+    if (!j?.ok || !j.url) {
+      toast(j?.error || "三个源都拿不到图，已用渐变背景");
+      return;
+    }
+    const ok = await probeImage(j.url, 4000);
+    if (ok) {
+      setBgImage(j.url);
+      toast(`背景已更换（${j.source}）`);
+    } else {
+      setBgFallback(bgNonce.value);
+      toast(`图片没下载下来（${j.source}），已用渐变背景`);
+    }
+  } catch (e: any) {
+    window.clearTimeout(cutoff);
+    const aborted = String(e?.name || "").includes("Abort");
+    toast(aborted ? "背景服务响应慢（图片源不可达），已用渐变背景"
+                  : "背景请求失败：" + String(e?.message || e).slice(0, 40));
+  }
+}
+
+function refreshBg() {
+  bgNonce.value = Date.now();
+  bgTip.value = "换一张…";
+  toast("正在换背景…");
+  applyBg().finally(() => (bgTip.value = "换一张背景"));
+}
+
+async function loadBgSetting() {
+  try {
+    const r: any = await api.settings();
+    const src = r?.adv?.["ui.background"];
+    if (typeof src === "string" && src) {
+      bgSource.value = normalizeBg(src);
+      localStorage.setItem("bg_source", bgSource.value);
+    }
+  } catch {
+    // 没登录 / 没配置就用本地缓存
+  }
+  applyBg();
+}
+
+watch(bgSource, applyBg);
+
+// ---- 被封禁 / 会话过期时立刻退回登录页：WebSocket 推送 + API 401 双保险 ----
+let closeUser: (() => void) | null = null;
+let heartbeat: number | undefined;
+
+function stopUserSocket() {
+  closeUser?.();
+  closeUser = null;
+}
+
+function startUserSocket() {
+  stopUserSocket();
+  if (adminMode.value) return;
+  const tk = token();
+  if (!tk) return;
+  closeUser = connectUser(tk, () => forceLogout("该账号已被管理员封禁，请联系管理员"));
+}
+
+function forceLogout(msg: string) {
+  localStorage.setItem("auth_hint", msg);
+  logout();
+}
+
+function onBannedEvent(e: Event) {
+  const detail = (e as CustomEvent).detail as string;
+  forceLogout(detail || "该账号已被管理员封禁");
+}
+
+function onExpiredEvent(e: Event) {
+  if (!logged.value) return;                     // 登录页里失败不弹「过期」
+  // 后端原文是「未登录或会话过期」，对用户来说「过期了，请重新登录」更直白
+  forceLogout("登录已过期，请重新登录");
+}
+
+function onLogged(p: { name: string; admin: boolean }) {
+  kickedNotice.value = "";
+  sessionStorage.removeItem("kicked");
+  adminMode.value = p.admin;
+  logged.value = true;
+  who.value = p.name;
+  tab.value = "wizard";
+  detailId.value = null;
+  startUserSocket();
+}
+
+function switchToUser() {
+  // 管理员也想刷课：切回普通模式，用同一份 token（后端只认账号权限，不认模式）
+  setMode(false);
+  adminMode.value = false;
+  logged.value = !!token();
+  who.value = localStorage.getItem("who") || who.value;
+  startUserSocket();
+}
+
+function logout() {
+  stopUserSocket();
+  if (adminMode.value) { setToken("", true); localStorage.removeItem("admin_who"); }
+  else { setToken(""); localStorage.removeItem("who"); }
+  setMode(false);
+  logged.value = false;
+  adminMode.value = false;
+  who.value = "";
+}
+
+onMounted(() => {
+  if (logged.value && !adminMode.value) startUserSocket();
+  window.addEventListener("superstar:banned", onBannedEvent as EventListener);
+  window.addEventListener("superstar:expired", onExpiredEvent as EventListener);
+  // 高级设置里改了背景源：立即换
+  window.addEventListener("superstar:bg", onBgChanged as EventListener);
+  applyBg();
+  if (logged.value) loadBgSetting();
+  // 心跳：页面闲着的时候也要能发现会话过期（否则用户挂一晚上，第二天点什么都报错）
+  heartbeat = window.setInterval(async () => {
+    if (!logged.value) return;
+    try {
+      await api.quota();
+    } catch { /* 401 已在 api.ts 里派发事件 */ }
+  }, 60000);
+});
+
+function onBgChanged() {
+  bgSource.value = normalizeBg(localStorage.getItem("bg_source"));
+  refreshBg();
+}
+
+onBeforeUnmount(() => {
+  window.removeEventListener("superstar:banned", onBannedEvent as EventListener);
+  window.removeEventListener("superstar:expired", onExpiredEvent as EventListener);
+  window.removeEventListener("superstar:bg", onBgChanged as EventListener);
+  document.body.style.backgroundImage = "";
+  if (heartbeat) window.clearInterval(heartbeat);
+  stopUserSocket();
+});
+</script>
+
+<template>
+  <!-- 换背景：所有页面都能点，登录页也有 -->
+  <button class="bg-btn" :title="bgTip" @click="refreshBg">🎨</button>
+  <div v-if="bgToast" class="bg-toast">{{ bgToast }}</div>
+
+  <Login v-if="!logged" :notice="kickedNotice" @logged="onLogged" />
+
+  <!-- 管理员：只有管理功能 -->
+  <template v-else-if="adminMode">
+    <header class="admin-head">
+      <div class="logo admin">SuperStar 管理后台</div>
+      <div class="me">
+        <span>{{ who }}</span>
+        <button class="ghost" @click="switchToUser">切换到刷课</button>
+        <button class="ghost" @click="logout">退出</button>
+      </div>
+    </header>
+    <main class="wide"><Admin /></main>
+  </template>
+
+  <!-- 普通用户：看不到管理 -->
+  <template v-else>
+    <header>
+      <div class="logo">SuperStar</div>
+      <nav>
+        <button :class="{ primary: tab === 'wizard' }" @click="tab = 'wizard'; detailId = null">开始刷课</button>
+        <button :class="{ primary: tab === 'tasks' }" @click="tab = 'tasks'">我的任务</button>
+        <button :class="{ primary: tab === 'advanced' }" @click="tab = 'advanced'">高级</button>
+      </nav>
+      <div class="me">
+        <span>{{ who }}</span>
+        <button class="ghost" @click="logout">退出</button>
+      </div>
+    </header>
+
+    <main class="with-tabbar">
+      <Wizard v-if="tab === 'wizard'" @started="(id: number) => { detailId = id; tab = 'tasks'; }" />
+      <template v-else-if="tab === 'tasks'">
+        <TaskDetail v-if="detailId !== null" :task-id="detailId" />
+        <TaskList v-else @open="(id: number) => (detailId = id)" />
+      </template>
+      <Advanced v-else-if="tab === 'advanced'" />
+      <Advanced v-else />
+    </main>
+  </template>
+</template>
+
+<style scoped>
+/* 换一张背景：固定在右下，手机端抬高避开底部导航 */
+.bg-btn {
+  position: fixed; right: 14px; bottom: 88px; z-index: 45;
+  width: 46px; height: 46px; border-radius: 50%;
+  display: grid; place-items: center;
+  font-size: 19px; line-height: 1;
+  background: rgba(28,36,50,.88);
+  border: 1px solid var(--line);
+  color: #cfe0ff; cursor: pointer;
+  -webkit-backdrop-filter: blur(6px);
+  backdrop-filter: blur(6px);
+  transition: transform .15s, background .15s;
+}
+.bg-btn:hover { background: rgba(40,52,72,.95); }
+.bg-btn:active { transform: scale(.94); }
+
+/* 换背景的反馈条：图下不动时至少能让人知道发生了什么 */
+.bg-toast {
+  position: fixed; left: 50%; transform: translateX(-50%);
+  bottom: 150px; z-index: 70;
+  max-width: min(92vw, 420px);
+  padding: 9px 14px; border-radius: 10px;
+  background: rgba(20,26,36,.95); border: 1px solid var(--line);
+  color: #dbe6f7; font-size: 12.5px; line-height: 1.4;
+  box-shadow: 0 8px 24px rgba(0,0,0,.35);
+  word-break: break-word;
+}
+@media (min-width: 721px) {
+  .bg-toast { bottom: 84px; }
+}
+@media (min-width: 721px) {
+  .bg-btn { bottom: 22px; right: 22px; }
+}
+
+header {
+  display: flex; align-items: center; gap: 20px; padding: 12px 24px;
+  border-bottom: 1px solid var(--line); position: sticky; top: 0; z-index: 10;
+  background: rgba(11,14,20,.86); backdrop-filter: blur(8px);
+}
+header.admin-head { border-bottom-color: rgba(255,150,90,.28); }
+.logo {
+  font-weight: 700; letter-spacing: 1px;
+  background: linear-gradient(120deg, #7aa2ff, #b98cff);
+  -webkit-background-clip: text; color: transparent;
+}
+.logo.admin { background: linear-gradient(120deg, #ffb86b, #ff7a90); -webkit-background-clip: text; }
+nav { display: flex; gap: 8px; }
+.me { margin-left: auto; display: flex; align-items: center; gap: 10px; color: var(--muted); font-size: 13px; }
+.ghost { background: transparent; }
+main { padding: 24px; max-width: 1200px; margin: 0 auto; }
+main.wide { max-width: 1400px; }
+
+/* ------------------------------------------------------------ 手机断点 ---- */
+@media (max-width: 720px) {
+  /* 注意：backdrop-filter 会让 header 成为 fixed 子元素的包含块，
+     底部导航就会"固定"在 header 里而不是屏幕上——手机端改成不透明底 + 关掉模糊。 */
+  header {
+    padding: 10px 14px; gap: 10px;
+    background: #0b0e14;
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+  .logo { font-size: 15px; letter-spacing: .5px; }
+  .me { font-size: 12px; gap: 8px; }
+  .me span { max-width: 34vw; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  header.admin-head { flex-wrap: wrap; }
+  header.admin-head .me { margin-left: auto; }
+  header.admin-head .me button { padding: 8px 10px; font-size: 12px; min-height: 38px; }
+
+  /* 导航搬到底部：拇指够得着，也不挤占顶部空间 */
+  header nav {
+    position: fixed; left: 0; right: 0; bottom: 0; z-index: 30;
+    display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px;
+    padding: 8px 10px calc(8px + env(safe-area-inset-bottom));
+    background: rgba(11,14,20,.96);
+    backdrop-filter: blur(12px);
+    border-top: 1px solid var(--line);
+    box-shadow: 0 -8px 24px rgba(0,0,0,.35);
+  }
+  header nav button {
+    min-height: 46px;
+    font-size: 13px;
+    padding: 8px 6px;
+    border-radius: 12px;
+  }
+
+  main { padding: 16px 12px 24px; }
+  main.with-tabbar { padding-bottom: calc(84px + env(safe-area-inset-bottom)); }
+}
+
+@media (max-width: 420px) {
+  header nav button { font-size: 12.5px; padding: 8px 4px; }
+  .me span { display: none; }
+}
+
+@media (max-width: 900px) {
+  .me { width: 100%; justify-content: flex-end; }
+}
+</style>

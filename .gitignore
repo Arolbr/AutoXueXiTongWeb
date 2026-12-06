@@ -1,0 +1,24 @@
+﻿node_modules/
+target/
+dist/
+build/
+.idea/
+.vscode/
+*.iml
+*.class
+*.jar
+
+# 本地数据与运行产物
+backend/data/
+data/
+*.out
+*.err
+*.log
+*.bak-*
+ips.txt
+.env
+
+# 依赖与缓存
+frontend/node_modules/
+frontend/.vite/
+.mvn/wrapper/maven-wrapper.jar

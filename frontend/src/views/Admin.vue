@@ -1,0 +1,350 @@
+<script setup lang="ts">
+import { computed, onBeforeUnmount, onMounted, ref } from "vue";
+import { api } from "../api";
+import { statusClass, statusText } from "../status";
+import TaskDetail from "./TaskDetail.vue";
+import { connectAdmin, type WsState } from "../ws";
+
+const users = ref<any[]>([]);
+const tasks = ref<any[]>([]);
+const queue = ref<any[]>([]);
+const conc = ref<{ poolSize: number; running: number }>({ poolSize: 2, running: 0 });
+const error = ref("");
+const ok = ref("");
+const cfgOpen = ref(false);
+const cfgUser = ref<any>(null);
+const cfgJson = ref("");
+const page = ref(1);
+const detailId = ref<number | null>(null);
+const wsState = ref<WsState>("connecting");
+const wsTicks = ref(0);
+const wsLast = ref("");
+const PAGE = 15;
+
+const MODULES = [
+  { key: "video", label: "视频" },
+  { key: "document", label: "文档" },
+  { key: "quiz", label: "章节测验" },
+  { key: "homework", label: "作业" }
+];
+
+const pageCount = computed(() => Math.max(1, Math.ceil(tasks.value.length / PAGE)));
+const pagedTasks = computed(() => tasks.value.slice((page.value - 1) * PAGE, page.value * PAGE));
+
+async function refresh() {
+  error.value = "";
+  try {
+    users.value = await api.adminUsers();
+    tasks.value = await api.adminTasks();
+    queue.value = await api.adminQueue();
+    conc.value = await api.adminConcurrency();
+  } catch (e: any) {
+    error.value = "没有管理员权限：" + e.message;
+  }
+}
+
+function banList(u: any): string[] {
+  return (u.banFlags || "").split(",").filter((x: string) => x);
+}
+
+async function saveQuota(u: any) {
+  try { await api.setQuota(u.id, Number(u.quota)); ok.value = `已保存 #${u.id} 配额`; await refresh(); }
+  catch (e: any) { error.value = e.message; }
+}
+
+async function toggleBanned(u: any) {
+  try {
+    await api.setBanned(u.id, !!u.banned);
+    ok.value = u.banned ? `已封禁 ${u.account}` : `已解封 ${u.account}`;
+    await refresh();
+  } catch (e: any) { error.value = e.message; }
+}
+
+async function toggleModule(u: any, mod: string) {
+  const cur = banList(u);
+  const next = cur.includes(mod) ? cur.filter((x) => x !== mod) : [...cur, mod];
+  try { await api.setBans(u.id, next); ok.value = `已更新 ${u.account} 的板块权限`; await refresh(); }
+  catch (e: any) { error.value = e.message; }
+}
+
+async function showConfig(u: any) {
+  cfgUser.value = u;
+  cfgOpen.value = true;
+  cfgJson.value = "加载中…";
+  try {
+    const r = await api.adminUserConfig(u.id);
+    cfgJson.value = JSON.stringify(r.config?.ai ?? {}, null, 2);
+  } catch (e: any) { cfgJson.value = e.message; }
+}
+
+async function saveConcurrency() {
+  try { await api.setConcurrency(Number(conc.value.poolSize)); ok.value = "并发上限已更新"; await refresh(); }
+  catch (e: any) { error.value = e.message; }
+}
+
+async function move(t: any, delta: number) {
+  try { await api.moveTask(t.id, delta); await refresh(); }
+  catch (e: any) { error.value = e.message; }
+}
+
+async function setPri(t: any) {
+  try { await api.setPriority(t.id, Number(t.priority)); ok.value = `#${t.id} 优先级已更新`; await refresh(); }
+  catch (e: any) { error.value = e.message; }
+}
+
+async function stopTask(t: any) {
+  if (!confirm(`停止任务 #${t.id}（${t.userName}）？`)) return;
+  try { await api.adminStop(t.id); ok.value = `已停止 #${t.id}`; await refresh(); }
+  catch (e: any) { error.value = e.message; }
+}
+
+async function removeTask(t: any) {
+  if (!confirm(`删除任务 #${t.id} 的记录？`)) return;
+  try { await api.adminDeleteTask(t.id); ok.value = `已删除 #${t.id}`; await refresh(); }
+  catch (e: any) { error.value = e.message; }
+}
+
+async function removeIdle() {
+  if (!confirm("删除所有【未在运行】的任务记录？")) return;
+  try {
+    const r = await api.adminDeleteIdle();
+    ok.value = `已清理 ${r.deleted} 条记录`;
+    await refresh();
+  } catch (e: any) { error.value = e.message; }
+}
+
+function fmtDur(sec: number): string {
+  const s = Number(sec || 0);
+  if (!s) return "-";
+  const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60);
+  return h ? `${h}h${m}m` : `${m}m`;
+}
+
+function avgDur(n: any): string {
+  const t = Number(n.tasks || 0), s = Number(n.secondsTotal || 0);
+  if (!t || !s) return "-";
+  return fmtDur(Math.round(s / t));
+}
+
+let closeWs: (() => void) | null = null;
+let pollTimer: number | undefined;
+
+onMounted(() => {
+  refresh();
+  closeWs = connectAdmin(
+    () => {
+      wsTicks.value++;
+      wsLast.value = new Date().toLocaleTimeString();
+      if (detailId.value === null) refresh();
+    },
+    (st) => { wsState.value = st; }
+  );
+  pollTimer = window.setInterval(() => { if (detailId.value === null) refresh(); }, 5000);
+});
+onBeforeUnmount(() => {
+  closeWs?.();
+  if (pollTimer) window.clearInterval(pollTimer);
+});
+</script>
+
+<template>
+  <section v-if="detailId !== null">
+    <div class="row-form">
+      <button @click="detailId = null">← 返回任务列表</button>
+      <span class="hint">正在查看任务 #{{ detailId }}（实时进度/日志）</span>
+    </div>
+    <TaskDetail :task-id="detailId" admin />
+  </section>
+
+  <section v-else>
+    <div class="wsbar">
+      <span class="dot" :class="wsState"></span>
+      <span class="wstext">
+        {{ wsState === "open" ? "实时连接正常"
+           : wsState === "connecting" ? "正在连接…"
+           : wsState === "denied" ? "实时通道被拒绝（请重新以管理员登录）"
+           : "连接断开，重连中…" }}
+      </span>
+      <span v-if="wsLast" class="hint">最近推送 {{ wsLast }}（累计 {{ wsTicks }} 条）</span>
+    </div>
+    <p v-if="ok" class="ok">{{ ok }}</p>
+    <p v-if="error" class="err">{{ error }}</p>
+
+    <h2>同时运行上限</h2>
+    <div class="row-form">
+      <input v-model.number="conc.poolSize" type="number" min="1" max="20" class="q" />
+      <span class="hint">当前运行 {{ conc.running }} 个；改完立即生效</span>
+      <button class="primary" @click="saveConcurrency">保存</button>
+    </div>
+
+    <h2>用户管理</h2>
+    <table class="cards">
+      <thead>
+        <tr><th>ID</th><th>账号</th><th>昵称</th><th>管理员</th><th>运行中</th><th>配额</th>
+          <th>封禁</th><th>板块</th><th>AI</th><th></th></tr>
+      </thead>
+      <tbody>
+        <tr v-for="u in users" :key="u.id">
+          <td data-label="ID">#{{ u.id }}</td>
+          <td data-label="账号" class="mono">{{ u.account }}</td>
+          <td data-label="昵称">{{ u.name }}</td>
+          <td data-label="管理员">{{ u.isAdmin ? "是" : "" }}</td>
+          <td data-label="运行中">
+            <span class="st-badge" :class="u.running ? 'st-running' : 'st-pending'">
+              {{ u.running ? "运行中" : "空闲" }}</span>
+          </td>
+          <td data-label="配额"><input v-model.number="u.quota" class="q" /></td>
+          <td data-label="封禁">
+            <span v-if="u.isAdmin" class="small off">不可封禁</span>
+            <label v-else class="switch">
+              <input type="checkbox" v-model="u.banned" @change="toggleBanned(u)" /><span></span>
+            </label>
+          </td>
+          <td data-label="板块" class="mods">
+            <button v-for="m in MODULES" :key="m.key" class="chip"
+                    :class="{ banned: banList(u).includes(m.key) }"
+                    @click="toggleModule(u, m.key)">{{ m.label }}</button>
+          </td>
+          <td data-label="AI">
+            <span v-if="u.aiConfigured" class="mono small">{{ u.aiKeyMasked }}</span>
+            <span v-else class="small off">未配置</span>
+            <button class="mini" @click="showConfig(u)">查看</button>
+          </td>
+          <td data-label="操作"><button @click="saveQuota(u)">保存配额</button></td>
+        </tr>
+      </tbody>
+    </table>
+
+    <h2>任务队列（按顺序执行）</h2>
+    <table v-if="queue.length" class="cards">
+      <thead><tr><th>顺序</th><th>ID</th><th>用户</th><th>备注</th><th>优先级</th><th>操作</th></tr></thead>
+      <tbody>
+        <tr v-for="(t, i) in queue" :key="t.id">
+          <td data-label="顺序">{{ i + 1 }}</td>
+          <td data-label="ID">#{{ t.id }}</td>
+          <td data-label="用户">{{ t.userId }}</td>
+          <td data-label="备注">{{ t.account }}</td>
+          <td data-label="优先级"><input v-model.number="t.priority" class="q" /></td>
+          <td data-label="操作" class="mods">
+            <button class="chip" @click="move(t, 1)">↑ 上移</button>
+            <button class="chip" @click="move(t, -1)">↓ 下移</button>
+            <button class="mini" @click="setPri(t)">保存</button>
+          </td>
+        </tr>
+      </tbody>
+    </table>
+    <p v-else class="hint">当前没有排队中的任务</p>
+
+    <h2>全部任务</h2>
+    <div class="row-form">
+      <button class="danger" @click="removeIdle">删除所有未运行的任务记录</button>
+      <button @click="refresh">刷新</button>
+    </div>
+    <table class="cards">
+      <thead><tr><th>ID</th><th>用户</th><th>备注</th><th>状态</th><th>创建时间</th><th>操作</th></tr></thead>
+      <tbody>
+        <tr v-for="t in pagedTasks" :key="t.id">
+          <td data-label="ID">#{{ t.id }}</td>
+          <td data-label="用户">{{ t.userName }}</td>
+          <td data-label="备注">{{ t.account }}</td>
+          <td data-label="状态"><span class="st-badge" :class="statusClass(t.status)">{{ statusText(t.status) }}</span></td>
+          <td data-label="创建" class="mono">{{ t.createdAt }}</td>
+          <td data-label="操作" class="mods">
+            <button class="chip" @click="detailId = t.id">详情</button>
+            <button v-if="t.status === 'RUNNING'" class="chip" @click="stopTask(t)">停止</button>
+            <button class="danger" @click="removeTask(t)">删除</button>
+          </td>
+        </tr>
+        <tr v-if="!pagedTasks.length"><td colspan="7" class="hint">没有任务记录</td></tr>
+      </tbody>
+    </table>
+
+    <div class="pager" v-if="pageCount > 1">
+      <button :disabled="page <= 1" @click="page = 1">«</button>
+      <button :disabled="page <= 1" @click="page--">上一页</button>
+      <span class="pn">{{ page }} / {{ pageCount }}</span>
+      <button :disabled="page >= pageCount" @click="page++">下一页</button>
+      <button :disabled="page >= pageCount" @click="page = pageCount">»</button>
+    </div>
+
+
+    <div v-if="cfgOpen" class="modal">
+      <div class="dialog">
+        <h3>{{ cfgUser?.account }} 的 AI 配置</h3>
+        <pre class="mono box">{{ cfgJson }}</pre>
+        <div class="bar"><button @click="cfgOpen = false">关闭</button></div>
+      </div>
+    </div>
+  </section>
+</template>
+
+<style scoped>
+.wsbar { display: flex; align-items: center; gap: 8px; margin-bottom: 12px;
+          padding: 8px 12px; border: 1px solid var(--line); border-radius: 10px;
+          background: #11161f; font-size: 13px; }
+.dot { width: 9px; height: 9px; border-radius: 50%; background: #8b97a9; }
+.dot.open { background: #46c07a; box-shadow: 0 0 8px rgba(70,192,122,.7); }
+.dot.connecting { background: #e8a33d; animation: blink 1s infinite; }
+.dot.closed { background: #ef5b6b; }
+@keyframes blink { 0%,100% { opacity: 1 } 50% { opacity: .3 } }
+.q { width: 64px; }
+.small { font-size: 12px; }
+.off { color: #7f8b9e; }
+.err { color: #ff6b6b; }
+.ok { color: #7fd18b; font-size: 12px; }
+.hint { color: #7f8b9e; font-size: 12px; }
+.mods { display: flex; gap: 6px; flex-wrap: wrap; }
+.chip { font-size: 12px; padding: 3px 8px; border-radius: 999px; background: #1a1f29; border: 1px solid #2b3240; }
+.chip.banned { background: #3a1f1f; border-color: #7a2c2c; color: #ff9a9a; text-decoration: line-through; }
+.mini { font-size: 11px; padding: 2px 6px; margin-left: 6px; }
+.danger { border-color: #7a2c2c; color: #ff9a9a; font-size: 12px; padding: 6px 12px; }
+.switch input { display: none; }
+.switch span { display: inline-block; width: 38px; height: 20px; border-radius: 999px; background: #2b3240; position: relative; cursor: pointer; }
+.switch span::after { content: ""; position: absolute; top: 3px; left: 3px; width: 14px; height: 14px; border-radius: 50%; background: #8b97a9; transition: .15s; }
+.switch input:checked + span { background: #7a2c2c; }
+.switch input:checked + span::after { left: 21px; background: #fff; }
+.row-form { display: flex; gap: 8px; margin-bottom: 12px; align-items: center; flex-wrap: wrap; }
+.pager { display: flex; gap: 8px; align-items: center; justify-content: center; margin-top: 12px; }
+.pn { color: var(--muted); font-size: 13px; min-width: 60px; text-align: center; }
+.modal { position: fixed; inset: 0; background: rgba(0,0,0,.65); display: grid; place-items: center; }
+.dialog { background: #141a24; border: 1px solid #2b3240; border-radius: 14px; padding: 18px; width: 520px; }
+.box { background: #0b0e13; border: 1px solid #1d2430; border-radius: 8px; padding: 10px; max-height: 300px; overflow: auto; }
+.bar { display: flex; justify-content: flex-end; margin-top: 10px; }
+
+/* ---------------------------------------------------------------- 移动端 ---- */
+@media (max-width: 900px) {
+  /* 表格 → 卡片：一行一张卡，每个字段带标签 */
+  table.cards { display: block; white-space: normal; }
+  table.cards thead { display: none; }
+  table.cards tbody { display: block; }
+  table.cards tr {
+    display: block;
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    background: #11161f;
+    padding: 10px 12px;
+    margin-bottom: 10px;
+  }
+  table.cards td {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 12px;
+    padding: 6px 0;
+    border: none;
+    white-space: normal;
+    font-size: 13px;
+  }
+  table.cards td::before {
+    content: attr(data-label);
+    color: var(--muted);
+    font-size: 12px;
+    flex: 0 0 auto;
+  }
+  table.cards td.mods { justify-content: flex-end; flex-wrap: wrap; }
+  table.cards td.mods::before { margin-right: auto; }
+  table.cards tr:hover { background: #11161f; }
+  .dialog { width: auto; max-width: 92vw; }
+  .pager button { padding: 6px 10px; font-size: 12px; }
+}
+</style>
