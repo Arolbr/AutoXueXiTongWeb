@@ -65,8 +65,8 @@ let timer: number | undefined;
 let closeWs: (() => void) | null = null;
 onMounted(() => {
   refresh();
-  closeWs = connectUser(() => refresh());      // 实时：任务状态一变就刷新
-  timer = window.setInterval(refresh, 10000);  // 兜底轮询（WS 掉了也不至于停更）
+  closeWs = connectUser(() => refresh(), (st: string) => { if (st === "open") refresh(); });      // 实时：任务状态一变就刷新
+  // 纯 WebSocket：状态变化由 /ws/user 推送，不再轮询
 });
 onBeforeUnmount(() => { if (timer) window.clearInterval(timer); closeWs?.(); });
 </script>

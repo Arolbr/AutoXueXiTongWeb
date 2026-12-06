@@ -32,13 +32,20 @@ let close: (() => void) | null = null;
 const seenSeq = new Set<number>();
 let lastSeq = 0;
 
-function apply(evt: any) {
+function apply(evt: any, fromWs = false) {
   if (scan.value && (evt.type === "lane" && (evt.ratio || 0) > 0)) {
     scan.value = null;      // 人脸/扫码完成、进度恢复 → 自动收起
   }
   if (evt.type === "lane") {
     lanes[evt.lane] = { ...(lanes[evt.lane] || {}), ...evt };
   } else if (evt.type === "log") {
+    if (fromWs) {
+      // WS 带 seq：只追加比已知更大的，天然去重
+      const seq = Number(evt.seq || 0);
+      if (!seq || seq <= lastSeq) return;
+      lastSeq = seq;
+      seenSeq.add(seq);
+    }
     logs.value = [...logs.value.slice(-499), `[${evt.level}] ${evt.msg}`];
   } else if (evt.type === "captcha") {
     captcha.value = { image: evt.image, attempt: evt.attempt };
@@ -72,7 +79,7 @@ async function stopTask() {
     if (props.admin) await api.adminStop(props.taskId);
     else await api.stop(props.taskId);
     notice.value = "已发送停止指令";
-    await pollQueue();
+    await syncStatus();
   } catch (e: any) { notice.value = e.message; }
 }
 
@@ -84,7 +91,37 @@ async function retry() {
   } catch (e: any) { notice.value = e.message; }
 }
 
-async function pollQueue() {
+async function loadEvents() {
+  try {
+    const evts = props.admin ? await api.adminEvents(props.taskId) : await api.events(props.taskId);
+    // 日志：按 seq 顺序整体重建（保证两端看到的一样、且不重复）
+  const rebuilt: string[] = [];
+  for (const e of evts as any[]) {
+    let obj: any;
+    try { obj = JSON.parse(e.payload); } catch { continue; }
+    if (obj.type === "log") {
+      rebuilt.push(`[${obj.level}] ${obj.msg}`);
+    } else if (obj.type === "task") {
+      rebuilt.push(`== 任务结束：${obj.status} ==`);
+    } else {
+      // 非日志事件：只在第一次见到时应用（lane/captcha/scan/status 等）
+      const seq = Number(e.seq || 0);
+      if (!seq || !seenSeq.has(seq)) {
+        if (seq) seenSeq.add(seq);
+        apply(obj, false);
+      }
+    }
+  }
+  if (rebuilt.length) logs.value = rebuilt.slice(-500);
+  const maxSeq = (evts as any[]).reduce((m, e) => Math.max(m, Number(e.seq || 0)), 0);
+  if (maxSeq > lastSeq) lastSeq = maxSeq;
+  } catch (e: any) {
+    notice.value = "读取日志失败: " + (e?.message || e);
+    console.warn("[events] 读取失败", e);
+  }
+}
+
+async function syncStatus() {
   try {
     const list = props.admin ? await api.adminTasks() : await api.tasks();
     const me = list.find((t: any) => t.id === props.taskId);
@@ -97,33 +134,32 @@ async function pollQueue() {
     } else if (me.status === "RUNNING") {
       queueInfo.value = "";
     }
+
   } catch { /* 忽略 */ }
 }
 
+let opening = false;
+
 async function open() {
+  if (opening) return;
+  opening = true;
   close?.();
   logs.value = [];
   for (const k of Object.keys(lanes)) delete lanes[k];
   try {
-    const evts = props.admin ? await api.adminEvents(props.taskId) : await api.events(props.taskId);
-    // 只补"还没处理过"的事件，靠 seq 去重（WS 推过的不会重复计入）
-  for (const e of evts as any[]) {
-    const seq = Number(e.seq || 0);
-    if (seq && seenSeq.has(seq)) continue;
-    if (seq) seenSeq.add(seq);
-    if (seq > lastSeq) lastSeq = seq;
-    try { apply(JSON.parse(e.payload)); } catch { /* 忽略坏行 */ }
-  }
+    await syncStatus();
+    await loadEvents();
   } catch {}
-  close = connectTask(props.taskId, apply, (st) => { wsState.value = st; });
-  pollQueue();
+  opening = false;
+  close = connectTask(props.taskId, (e: any) => apply(e, true),
+      (st) => { wsState.value = st; },
+      () => { loadEvents(); });   // 每次(重)连都回填一次，补上断线期间的日志
+  syncStatus();
 }
 
 onMounted(open);
 watch(() => props.taskId, open);
-let timer: number | undefined;
-onMounted(() => { timer = window.setInterval(pollQueue, 3000); });
-onBeforeUnmount(() => { if (timer) window.clearInterval(timer); close?.(); });
+onBeforeUnmount(() => {  close?.(); });
 
 // 日志自动滚到底：新日志来了就不再手动拖
 const logBox = ref<HTMLElement | null>(null);
@@ -144,7 +180,12 @@ watch(
       <span class="badge" :class="statusInfo.cls">
         <i v-if="status === 'RUNNING'" class="dot" />{{ statusInfo.text }}
       </span>
-      <span v-if="queueInfo" class="queueTag">{{ queueInfo }}</span>
+      <span class="wsdot" :class="wsState"
+          :title="wsState === 'open' ? '实时连接正常' : wsState === 'connecting' ? '正在连接…'
+                 : wsState === 'denied' ? '连接被拒绝' : '连接断开'"></span>
+    <button v-if="status === 'RUNNING' || status === 'PENDING'" class="stopBtn" @click="stopTask">停止任务</button>
+    <span v-if="wsState === 'denied' || wsState === 'closed'" class="warnTag">实时连接已断开，点此重连</span>
+    <span v-if="queueInfo" class="queueTag">{{ queueInfo }}</span>
     </h2>
     <div class="lanes">
       <LaneCard v-for="k in ['video','doc','quiz','hw']" :key="k"
@@ -213,6 +254,7 @@ watch(
 .wsdot.open { background: #46c07a; box-shadow: 0 0 8px rgba(70,192,122,.7); }
 .wsdot.connecting { background: #e8a33d; animation: blink 1s infinite; }
 .wsdot.closed { background: #ef5b6b; }
+.warnTag { margin-left: 10px; font-size: 12px; color: #ff9a9a; cursor: pointer; }
 @keyframes blink { 0%,100% { opacity: 1 } 50% { opacity: .3 } }
 .stopBtn { margin-left: 12px; font-size: 12px; padding: 4px 12px;
             border-color: #7a2c2c; color: #ff9a9a; }

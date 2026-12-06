@@ -256,8 +256,6 @@ function avgDur(n: any): string {
 }
 
 let closeWs: (() => void) | null = null;
-let pollTimer: number | undefined;
-
 onMounted(() => {
   refresh();
   closeWs = connectAdmin(
@@ -277,13 +275,12 @@ onMounted(() => {
       }
       if (detailId.value === null) refresh();
     },
-    (st) => { wsState.value = st; }
+    (st) => { wsState.value = st; if (st === "open") refresh(); }
   );
-  pollTimer = window.setInterval(() => { if (detailId.value === null) refresh(); }, 5000);
+  // 纯 WebSocket：不再轮询（连上/收到信号才刷新）
 });
 onBeforeUnmount(() => {
   closeWs?.();
-  if (pollTimer) window.clearInterval(pollTimer);
 });
 </script>
 

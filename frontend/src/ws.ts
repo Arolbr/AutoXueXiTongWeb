@@ -11,6 +11,8 @@ async function wsTicket(body: Record<string, any>): Promise<string> {
   return (await r.json()).ticket as string;
 }
 
+const MAX_RETRY = 5;   // 最多重连 5 次，之后停下等用户手动重试
+
 export type WsHandler = (evt: any) => void;
 
 /** 任务详情的事件流：带 token，服务端会校验「这条任务是不是你的」。 */
@@ -39,6 +41,7 @@ function openChannel(
   let closed = false;
   let ws: WebSocket | null = null;
   let retry = 0;
+  let openedAt = 0;
   let timer: number | undefined;
 
   const open = () => {
@@ -50,7 +53,10 @@ function openChannel(
     ws.onmessage = (e) => { try { onEvent(JSON.parse(e.data)); } catch { /* ignore */ } };
     ws.onclose = (e) => {
       if (closed) return;
+      const lived = openedAt ? Date.now() - openedAt : 0;
+      if (lived >= 5000) retry = 0;      // 稳定过一段时间才算成功
       onState?.("off");
+      if (retry >= MAX_RETRY) { closed = true; onState?.("denied"); return; }
       // 鉴权失败（token 过期 / 不是你的任务）就别重连了，否则只会无限刷
       if (e.code === 4401 || e.code === 4403) {
         closed = true;
@@ -92,11 +98,13 @@ export type WsState = "connecting" | "open" | "closed" | "denied";
 /** 管理端通道：带自动重连 + 状态回调。 */
 export function connectAdmin(
   onEvent: (e: any) => void,
-  onState?: (s: WsState) => void
+  onState?: (s: WsState) => void,
+  onOpen?: () => void
 ): () => void {
   const proto = location.protocol === "https:" ? "wss" : "ws";
   let closed = false;
   let retry = 0;
+  let openedAt = 0;
   let ws: WebSocket | null = null;
   let timer: number | undefined;
 
@@ -107,13 +115,13 @@ export function connectAdmin(
     try { t = await wsTicket({ scope: "admin" }); } catch { onState?.("denied"); return; }
     if (closed) return;
     ws = new WebSocket(`${proto}://${location.host}/ws/admin?ticket=${encodeURIComponent(t)}`);
-    ws.onopen = () => { retry = 0; onState?.("open"); };
+    ws.onopen = () => { openedAt = Date.now(); onState?.("open"); onOpen?.(); };
     ws.onmessage = (e) => { try { onEvent(JSON.parse(e.data)); } catch { onEvent(e.data); } };
     ws.onclose = () => {
       if (closed) return;
       onState?.("closed");
-      retry = Math.min(retry + 1, 6);
-      timer = window.setTimeout(open, 1000 * retry);   // 1s,2s,3s…最多 6s
+      retry += 1;
+      timer = window.setTimeout(open, Math.min(1000 * Math.pow(2, retry - 1), 10000));   // 1s,2s,3s…最多 6s
     };
     ws.onerror = () => { try { ws?.close(); } catch { /* ignore */ } };
   };
@@ -135,6 +143,7 @@ export function connectTask(
   const proto = location.protocol === "https:" ? "wss" : "ws";
   let closed = false;
   let retry = 0;
+  let openedAt = 0;
   let ws: WebSocket | null = null;
   let timer: number | undefined;
 
@@ -145,11 +154,14 @@ export function connectTask(
     try { t = await wsTicket({ scope: "task", taskId }); } catch { onState?.("denied"); return; }
     if (closed) return;
     ws = new WebSocket(`${proto}://${location.host}/ws/task/${taskId}?ticket=${encodeURIComponent(t)}`);
-    ws.onopen = () => { retry = 0; onState?.("open"); };
+    ws.onopen = () => { openedAt = Date.now(); onState?.("open"); };
     ws.onmessage = (e) => { try { onEvent(JSON.parse(e.data)); } catch { /* ignore */ } };
     ws.onclose = (e) => {
       if (closed) return;
+      const lived2 = openedAt ? Date.now() - openedAt : 0;
+      if (lived2 >= 5000) retry = 0;
       onState?.("closed");
+      if (retry >= MAX_RETRY) { closed = true; onState?.("denied"); return; }
       if (e.code === 4403) { onState?.("denied"); return; }   // 没权限，别刷屏重连
       retry = Math.min(retry + 1, 6);
       timer = window.setTimeout(open, 1000 * retry);

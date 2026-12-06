@@ -27,6 +27,9 @@ import java.util.concurrent.ConcurrentHashMap;
 @Component
 public class TaskSocket extends TextWebSocketHandler {
 
+    private static final org.slf4j.Logger log =
+            org.slf4j.LoggerFactory.getLogger(TaskSocket.class);
+
     private static final CloseStatus UNAUTHORIZED = new CloseStatus(4401, "unauthorized");
     private static final CloseStatus FORBIDDEN = new CloseStatus(4403, "forbidden");
 
@@ -53,10 +56,12 @@ public class TaskSocket extends TextWebSocketHandler {
         }
         AppUser u = userOf(session);
         if (u == null) {
+            log.warn("WS-AUTH 失败：ticket/token 无效 task={}", taskId);
             close(session, UNAUTHORIZED);
             return;
         }
         if (!allowed(taskId, u)) {
+            log.warn("WS-AUTH 无权限 task={} user={} admin={}", taskId, u.getId(), u.getIsAdmin());
             close(session, FORBIDDEN);
             return;
         }
@@ -99,6 +104,8 @@ public class TaskSocket extends TextWebSocketHandler {
     }
 
     private void close(WebSocketSession session, CloseStatus status) {
+        log.warn("WS-CLOSE code={} reason={} uri={}", status.getCode(), status.getReason(),
+                session.getUri());
         try {
             session.close(status);
         } catch (Exception ignored) {
@@ -127,6 +134,24 @@ public class TaskSocket extends TextWebSocketHandler {
                     }
                 }
             }
+            // 一次性 ticket 优先（前端用 /api/ws/ticket 换取，URL 不暴露长期 token）
+            String tk = null;
+            if (query != null && !query.isBlank()) {
+                for (String kv : query.split("&")) {
+                    int i = kv.indexOf('=');
+                    if (i > 0 && "ticket".equals(kv.substring(0, i))) {
+                        tk = URLDecoder.decode(kv.substring(i + 1), StandardCharsets.UTF_8);
+                    }
+                }
+            }
+            WsTicketService.Ticket t = tickets.consume(tk);
+            if (t != null) {
+                AppUser tu = userMapper.selectById(t.userId());
+                if (tu != null && (tu.getBanned() == null || tu.getBanned() != 1)) {
+                    return tu;
+                }
+            }
+
             if (token == null || token.isBlank()) return null;
             AppUser u = userMapper.selectOne(new QueryWrapper<AppUser>().eq("token", token).last("limit 1"));
             if (u == null) return null;

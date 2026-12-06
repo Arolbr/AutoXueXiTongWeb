@@ -310,6 +310,11 @@ public class TaskService {
         t.setCreatedAt(LocalDateTime.now());
         taskMapper.insert(t);
         admin.signal("queue");                       // 管理端实时刷新
+        try {
+            admin.signal("queue");                       // 新任务入队：管理端列表实时更新
+            if (t.getUserId() != null) userSocket.signal(t.getUserId(), "tasks");
+        } catch (Exception ignored) {
+        }
         pool.submit(() -> runTask(t.getId()));
         return t;
     }
@@ -330,6 +335,8 @@ public class TaskService {
         }
         return all;
     }
+
+    private void putSeqForBroadcast() { }
 
     public int runningCount() {
         // 用 admitted：正在占着并发槽的任务（含刚放行、进程还在启动中的）
@@ -395,6 +402,11 @@ public class TaskService {
         t.setPriority(priority);
         t.setPriorityChangedAt(java.time.LocalDateTime.now());
         taskMapper.updateById(t);
+        try {   // priority 变更：两端都要刷新队列顺序
+            admin.signal("queue");
+            if (t.getUserId() != null) userSocket.signal(t.getUserId(), "tasks");
+        } catch (Exception ignored) {
+        }
         synchronized (QUEUE_LOCK) {
             QUEUE_LOCK.notifyAll();
         }
@@ -419,6 +431,14 @@ public class TaskService {
         b.setPriority(pa + (delta > 0 ? -1 : 1));
         a.setPriorityChangedAt(java.time.LocalDateTime.now());
         b.setPriorityChangedAt(java.time.LocalDateTime.now());
+        try {
+            admin.signal("queue");
+            if (a.getUserId() != null) userSocket.signal(a.getUserId(), "tasks");
+            if (b.getUserId() != null && !b.getUserId().equals(a.getUserId())) {
+                userSocket.signal(b.getUserId(), "tasks");
+            }
+        } catch (Exception ignored) {
+        }
         taskMapper.updateById(a);
         taskMapper.updateById(b);
         synchronized (QUEUE_LOCK) {
@@ -451,7 +471,13 @@ public class TaskService {
                     org.springframework.http.HttpStatus.BAD_REQUEST, "任务正在运行，请先停止再删除");
         }
         eventMapper.delete(new QueryWrapper<TaskEvent>().eq("task_id", taskId));
-        return taskMapper.deleteById(taskId) > 0;
+        boolean gone = taskMapper.deleteById(taskId) > 0;
+        try {   // 删除推送
+            admin.signal("queue");
+            if (t.getUserId() != null) userSocket.signal(t.getUserId(), "tasks");
+        } catch (Exception ignored) {
+        }
+        return gone;
     }
 
     /** 清空所有"未在运行"的任务记录，返回删除条数。 */
@@ -673,7 +699,15 @@ public class TaskService {
             ev.setType(node.path("type").asText(""));
             ev.setPayload(line.length() > 8000 ? line.substring(0, 8000) : line);
             eventMapper.insert(ev);
-            socket.broadcast(taskId, line);
+            // 广播时补上 seq：前端才能增量追加、不重复
+            String out = line;
+            try {
+                var node2 = (com.fasterxml.jackson.databind.node.ObjectNode) json.readTree(line);
+                node2.put("seq", seq);
+                out = node2.toString();
+            } catch (Exception ignored) {
+            }
+            socket.broadcast(taskId, out);
 
             // 收到 task 事件就立刻落状态：别等进程退出（进程可能还要几秒收尾）
             if ("task".equals(ev.getType())) {
