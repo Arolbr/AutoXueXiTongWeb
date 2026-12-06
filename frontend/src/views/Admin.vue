@@ -3,6 +3,7 @@ import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import { api } from "../api";
 import { statusClass, statusText } from "../status";
 import TaskDetail from "./TaskDetail.vue";
+import ProxyPanel from "../components/ProxyPanel.vue";
 import { connectAdmin, type WsState } from "../ws";
 
 const users = ref<any[]>([]);
@@ -16,6 +17,88 @@ const cfgUser = ref<any>(null);
 const cfgJson = ref("");
 const page = ref(1);
 const detailId = ref<number | null>(null);
+
+// ---- 代学生开任务 ----
+const proxyUserId = ref<number | null>(null);
+const proxyCourses = ref<any[]>([]);
+const proxyPicked = ref<string[]>([]);
+const proxyBusy = ref(false);
+const proxyMsg = ref("");
+const proxyFlags = ref({ video: true, document: true, quiz: false, homework: false });
+const proxyUser = computed(() => users.value.find((u) => u.id === proxyUserId.value) || null);
+const proxyAiReady = computed(() => !!proxyUser.value?.aiConfigured);
+const progressMap = ref<Record<string, any>>({});
+const progressBusy = ref("");
+const scanState = ref("");        // 例：扫描中 12/46
+const scanning = ref(false);
+
+/** 判断这门课是否还有未完成任务点。 */
+function hasTodo(r: any): boolean {
+  if (!r || !r.ok) return false;
+  const left = (arr: any[]) => (arr && arr[1] > 0 ? arr[1] : 0);
+  return left(r.video) + left(r.document) + left(r.audio) + left(r.other) > 0;
+}
+
+/** 逐门扫描，扫完把"还有任务"的课自动勾上。 */
+async function scanAll() {
+  if (!proxyUserId.value) { proxyMsg.value = "先选一个用户"; return; }
+  if (!proxyCourses.value.length) { proxyMsg.value = "先读取他的课程"; return; }
+  scanning.value = true;
+  proxyPicked.value = [];
+  const total = proxyCourses.value.length;
+  let done = 0;
+  for (const c of proxyCourses.value) {
+    done++;
+    scanState.value = `扫描中 ${done}/${total}`;
+    try {
+      const r = await api.adminProgress(proxyUserId.value, c.key);
+      progressMap.value[c.key] = r;
+      if (hasTodo(r)) proxyPicked.value.push(c.key);
+    } catch (e: any) {
+      progressMap.value[c.key] = { ok: false, error: e.message };
+    }
+  }
+  scanning.value = false;
+  scanState.value = "";
+  proxyMsg.value = `扫描完成：${proxyPicked.value.length}/${total} 门还有任务，已自动勾选`;
+}
+
+async function checkProgress(c: any) {
+  if (!proxyUserId.value) return;
+  progressBusy.value = c.key;
+  try {
+    const r = await api.adminProgress(proxyUserId.value, c.key);
+    progressMap.value[c.key] = r;
+  } catch (e: any) {
+    progressMap.value[c.key] = { ok: false, error: e.message };
+  } finally {
+    progressBusy.value = "";
+  }
+}
+
+function ago(ts: number): string {
+  if (!ts) return "";
+  const sec = Math.floor((Date.now() - ts) / 1000);
+  if (sec < 60) return "刚刚扫描";
+  if (sec < 3600) return `${Math.floor(sec / 60)} 分钟前扫描`;
+  if (sec < 86400) return `${Math.floor(sec / 3600)} 小时前扫描`;
+  return `${Math.floor(sec / 86400)} 天前扫描`;
+}
+
+function prog(c: any): string {
+  const r = progressMap.value[c.key];
+  if (!r) return "";
+  if (!r.ok) return r.error || "读取失败";
+  const parts: string[] = [];
+  const add = (label: string, arr: any[]) => {
+    if (!arr || !arr[0]) return;
+    parts.push(`${label} ${arr[0] - arr[1]}/${arr[0]}`);
+  };
+  add("视频", r.video); add("文档", r.document); add("音频", r.audio); add("其他", r.other);
+  const when = ago(r.scannedAt);
+  const body = parts.length ? "未完成： " + parts.join(" · ") : "已全部完成";
+  return when ? `${body}（${when}）` : body;
+}
 const wsState = ref<WsState>("connecting");
 const wsTicks = ref(0);
 const wsLast = ref("");
@@ -65,6 +148,52 @@ async function toggleModule(u: any, mod: string) {
   const next = cur.includes(mod) ? cur.filter((x) => x !== mod) : [...cur, mod];
   try { await api.setBans(u.id, next); ok.value = `已更新 ${u.account} 的板块权限`; await refresh(); }
   catch (e: any) { error.value = e.message; }
+}
+
+async function loadProxyCourses() {
+  if (!proxyUserId.value) { proxyMsg.value = "先选一个用户"; return; }
+  proxyBusy.value = true;
+  proxyMsg.value = "读取课程中…";
+  proxyPicked.value = [];
+  try {
+    proxyCourses.value = await api.adminUserCourses(proxyUserId.value);
+    proxyMsg.value = `读到 ${proxyCourses.value.length} 门课`;
+  } catch (e: any) {
+    proxyMsg.value = "读取失败：" + e.message;
+    proxyCourses.value = [];
+  } finally {
+    proxyBusy.value = false;
+  }
+}
+
+function toggleProxyCourse(key: string) {
+  const i = proxyPicked.value.indexOf(key);
+  if (i >= 0) proxyPicked.value.splice(i, 1);
+  else proxyPicked.value.push(key);
+}
+
+async function startForUser() {
+  if (!proxyUserId.value) { proxyMsg.value = "先选一个用户"; return; }
+  if (!proxyPicked.value.length) { proxyMsg.value = "至少选一门课"; return; }
+  const f = proxyFlags.value;
+  if (!f.video && !f.document && !f.quiz && !f.homework) { proxyMsg.value = "至少选一个板块"; return; }
+  proxyBusy.value = true;
+  proxyMsg.value = "创建中…";
+  try {
+    const t = await api.adminCreateForUser(proxyUserId.value, {
+      courseIds: proxyPicked.value,
+      do_video: f.video,
+      do_document: f.document,
+      do_quiz: f.quiz,
+      do_homework: f.homework
+    });
+    proxyMsg.value = `已创建任务 #${t.id}（用户：${proxyUser.value?.name || ""}）`;
+    await refresh();
+  } catch (e: any) {
+    proxyMsg.value = e.message;
+  } finally {
+    proxyBusy.value = false;
+  }
 }
 
 async function showConfig(u: any) {
@@ -132,9 +261,20 @@ let pollTimer: number | undefined;
 onMounted(() => {
   refresh();
   closeWs = connectAdmin(
-    () => {
+    (evt: any) => {
       wsTicks.value++;
       wsLast.value = new Date().toLocaleTimeString();
+      // 进度扫描完成：只刷新对应课程那一行（命中 Redis，毫秒级）
+      const scope = evt && evt.type === "change" ? String(evt.scope || "") : "";
+      if (scope.startsWith("progress:") && proxyUserId.value) {
+        const parts = scope.split(":");
+        if (parts[1] === String(proxyUserId.value)) {
+          const key = parts.slice(2).join(":");
+          const row = proxyCourses.value.find((c: any) => c.key === key);
+          if (row) checkProgress(row);
+          return;
+        }
+      }
       if (detailId.value === null) refresh();
     },
     (st) => { wsState.value = st; }
@@ -215,6 +355,8 @@ onBeforeUnmount(() => {
       </tbody>
     </table>
 
+    <ProxyPanel />
+
     <h2>任务队列（按顺序执行）</h2>
     <table v-if="queue.length" class="cards">
       <thead><tr><th>顺序</th><th>ID</th><th>用户</th><th>备注</th><th>优先级</th><th>操作</th></tr></thead>
@@ -288,6 +430,17 @@ onBeforeUnmount(() => {
 .dot.closed { background: #ef5b6b; }
 @keyframes blink { 0%,100% { opacity: 1 } 50% { opacity: .3 } }
 .q { width: 64px; }
+.proxycard { border: 1px solid var(--line); border-radius: 12px; padding: 14px; background: #11161f; margin-bottom: 8px; }
+.prov { min-width: 220px; }
+.modules { display: flex; gap: 8px; flex-wrap: wrap; margin: 10px 0; }
+.sw { display: flex; align-items: center; gap: 6px; padding: 8px 12px; border: 1px solid var(--line); border-radius: 10px; font-size: 13px; }
+.sw.dis { opacity: .45; }
+.courselist { max-height: 260px; overflow: auto; border: 1px solid var(--line); border-radius: 10px; padding: 8px; margin-bottom: 10px; }
+.cline { display: flex; gap: 8px; align-items: center; padding: 7px 8px; border-radius: 8px; font-size: 13px; }
+.cline:hover { background: rgba(255,255,255,.03); }
+.cline.picked { background: #16203a; }
+.pg { color: #8fb4ff; font-size: 11px; margin-left: auto; }
+.ct { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .small { font-size: 12px; }
 .off { color: #7f8b9e; }
 .err { color: #ff6b6b; }
@@ -313,6 +466,10 @@ onBeforeUnmount(() => {
 
 /* ---------------------------------------------------------------- 移动端 ---- */
 @media (max-width: 900px) {
+  .prov { min-width: 0; width: 100%; }
+  .modules { display: grid; grid-template-columns: repeat(2, 1fr); }
+  .courselist { max-height: 45vh; }
+  .row-form button { flex: 1 1 auto; }
   /* 表格 → 卡片：一行一张卡，每个字段带标签 */
   table.cards { display: block; white-space: normal; }
   table.cards thead { display: none; }

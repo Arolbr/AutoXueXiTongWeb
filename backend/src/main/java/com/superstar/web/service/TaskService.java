@@ -61,6 +61,8 @@ public class TaskService {
     private final com.superstar.web.mapper.AppUserMapper userMapperRef;
     private final ConfigService configService;
     private final SettingsService settingsService;
+    private final ProgressCache progressCache;
+    private final com.superstar.web.ws.UserSocket userSocket;
     private final IniBuilder iniBuilder;
     private final com.superstar.web.ws.AdminSocket admin;
 
@@ -86,7 +88,7 @@ public class TaskService {
     public TaskService(TaskMapper taskMapper, TaskEventMapper eventMapper,
                        TaskSocket socket,
                        com.superstar.web.mapper.AppUserMapper userMapperRef,
-                       ConfigService configService, SettingsService settingsService, IniBuilder iniBuilder,
+                       ConfigService configService, SettingsService settingsService, ProgressCache progressCache, com.superstar.web.ws.UserSocket userSocket, IniBuilder iniBuilder,
                        com.superstar.web.ws.AdminSocket admin) {
         this.taskMapper = taskMapper;
         this.eventMapper = eventMapper;
@@ -94,6 +96,8 @@ public class TaskService {
         this.userMapperRef = userMapperRef;
         this.configService = configService;
         this.settingsService = settingsService;
+        this.progressCache = progressCache;
+        this.userSocket = userSocket;
         this.iniBuilder = iniBuilder;
         this.admin = admin;
     }
@@ -102,6 +106,85 @@ public class TaskService {
         return taskMapper.selectById(taskId);
     }
 
+
+    /** 调 bridge 的 progress 命令，返回该课剩余任务点。 */
+    public Object progressOf(com.superstar.web.entity.AppUser user, String courseKey, boolean force) {
+        if (force) {
+            progressCache.evict(user.getId(), courseKey);
+        }
+        return progressOf(user, courseKey);
+    }
+
+    public Object progressOf(com.superstar.web.entity.AppUser user, String courseKey) {
+        try {
+            String cached = progressCache.get(user.getId(), courseKey);
+            if (cached != null && !cached.isBlank()) {
+                var node = (com.fasterxml.jackson.databind.node.ObjectNode) json.readTree(cached);
+                node.put("cached", true);
+                return node;
+            }
+        } catch (Exception ignored) {
+        }
+        try {
+            java.nio.file.Path dir = java.nio.file.Path.of("data", "cookies");
+            java.nio.file.Files.createDirectories(dir);
+            java.nio.file.Path f = dir.resolve("cookies-" + user.getId() + ".json");
+            var root = json.createObjectNode();
+            root.put("_username", user.getCxUsername());
+            root.set("cookies", json.readTree(user.getCxCookies() == null ? "{}" : user.getCxCookies()));
+            java.nio.file.Files.writeString(f, root.toString());
+
+            com.fasterxml.jackson.databind.node.ObjectNode cfg =
+                    (com.fasterxml.jackson.databind.node.ObjectNode) configService.get(user.getCxUsername()).deepCopy();
+            cfg.set("course_ids", json.createArrayNode());
+            String ini = iniBuilder.build(user.getCxUsername(), cfg, "");
+            // 用他自己的 cookie 文件：没有密码也能查（否则 bridge 会尝试密码登录而失败）
+            String progressCookiePath = f.toAbsolutePath().toString().replace("\\", "/");
+            ini = ini.replaceAll("(?m)^cookie_file =.*$", "cookie_file = " + progressCookiePath);
+            if (!ini.contains("cookie_file")) {
+                ini = ini.replace("[storage]", "[storage]\ncookie_file = " + progressCookiePath);
+            }
+
+            ProcessBuilder pb = new ProcessBuilder(python, "-X", "utf8", bridge);
+            pb.directory(new File("."));
+            pb.redirectErrorStream(true);
+            pb.environment().put("SUPERSTAR_HOME", superstarHome);
+            Process proc = pb.start();
+            // 注意：不能关 stdin！关了 bridge 主循环就结束，daemon 线程会被杀掉，
+            // 进度事件还没发出来进程就退出了。
+            var w = new BufferedWriter(new java.io.OutputStreamWriter(
+                    proc.getOutputStream(), java.nio.charset.StandardCharsets.UTF_8));
+            w.write(json.writeValueAsString(Map.of(
+                    "cmd", "progress", "courseKey", courseKey, "config", ini)));
+            w.write("\n");
+            w.flush();
+            StringBuilder seen = new StringBuilder();
+            try (var r = new BufferedReader(new java.io.InputStreamReader(
+                    proc.getInputStream(), java.nio.charset.StandardCharsets.UTF_8))) {
+                String line;
+                while ((line = r.readLine()) != null) {
+                    if (seen.length() < 400) seen.append(line).append(" | ");
+                    if (line.contains("\"progress\"") && line.contains("\"type\"")) {   // 兼容 {"type": "progress"} 的空格写法
+                        var node = json.readTree(line);
+                        try {
+                            // 只缓存成功结果：失败（如 cookie 过期）下次要重新试
+                            if (node.path("ok").asBoolean(false)) {
+                                progressCache.put(user.getId(), courseKey, node.toString());
+                            }
+                        } catch (Exception ignored) {
+                        }
+                        return node;
+                    }
+                }
+            } finally {
+                proc.destroyForcibly();
+            }
+        } catch (Exception e) {
+            log.warn("取课程进度失败: {}", e.toString());
+            return Map.of("ok", false, "error", "读取进度失败: " + e);
+        }
+        return Map.of("ok", false, "error", "读取进度失败（bridge 无 progress 输出）");
+    }
 
     /** 杀掉命令行里带某段 profile 标识的 chrome（只动我们自己的，不碰用户浏览器）。 */
     public int killChromeByProfile(String marker) {
@@ -346,6 +429,20 @@ public class TaskService {
     }
 
     /** 删除单条任务记录（正在跑的不给删，先停）。 */
+    /** 停掉某个用户所有在跑/排队中的任务（封禁、停权时用）。 */
+    public int stopAllOfUser(Long userId) {
+        int n = 0;
+        for (TaskEntity t : taskMapper.selectList(new QueryWrapper<TaskEntity>()
+                .eq("user_id", userId).in("status", java.util.List.of("RUNNING", "PENDING")))) {
+            try {
+                stop(t.getId());
+                n++;
+            } catch (Exception ignored) {
+            }
+        }
+        return n;
+    }
+
     public boolean deleteTask(Long taskId) {
         TaskEntity t = taskMapper.selectById(taskId);
         if (t == null) return false;

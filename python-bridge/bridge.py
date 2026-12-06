@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import base64
 import json
+import pathlib
 import os
 import queue
 import sys
@@ -162,6 +163,62 @@ def _login_error_text(exc: BaseException) -> str:
 
 
 # ---------------------------------------------------------------- 登录 ----
+def do_progress(course_key: str, config_text: str = "") -> None:
+    """统计某门课还剩多少任务点（视频/文档/音频/其他），不做任何提交。"""
+    try:
+        from superstar.api import ChaoxingAPI
+        from superstar.config import Config
+        from superstar.http import ChaoxingSession
+        from superstar.login import Login
+
+        # 用 Java 传来的 ini（里面有这个用户自己的账号/路径），别再读本目录的 config.ini
+        if config_text.strip():
+            import tempfile as _tf
+
+            tmp = pathlib.Path(_tf.mkdtemp(prefix="ss-prog-")) / "config.ini"
+            tmp.write_text(config_text, encoding="utf-8")
+            cfg = load(tmp)
+        else:
+            try:
+                cfg = load(None)
+            except Exception:
+                cfg = Config()
+        session = ChaoxingSession(cfg)
+        Login(session, cfg).run(force=False)   # 有 cookie 直接校验，没有就登录
+
+        api = ChaoxingAPI(session, cfg)
+        courses = api.list_courses()
+        target = None
+        for c in courses:
+            if course_key and (c.key == course_key or course_key in c.key):
+                target = c
+                break
+        if target is None:
+            emit(type="progress", ok=False, error="没找到这门课")
+            return
+
+        chapters = api.list_chapters(target)
+        stat = {"video": [0, 0], "document": [0, 0], "audio": [0, 0], "other": [0, 0]}
+        for ch in chapters[:80]:
+            try:
+                jobs = api.get_jobs(target, ch)
+            except Exception:
+                continue
+            for job in jobs:
+                kind = getattr(job, "kind", "other") or "other"
+                if kind not in stat:
+                    kind = "other"
+                stat[kind][0] += 1
+                if not getattr(job, "passed", False):
+                    stat[kind][1] += 1
+        emit(type="progress", ok=True, course=target.title,
+             chapters=len(chapters),
+             video=stat["video"], document=stat["document"],
+             audio=stat["audio"], other=stat["other"])
+    except Exception as exc:  # noqa: BLE001
+        emit(type="progress", ok=False, error=f"{type(exc).__name__}: {exc}")
+
+
 def do_courses(cookie_file: str = "") -> None:
     """拉“进行中的课程”，给前端做多选下拉。
 
@@ -311,6 +368,10 @@ def main() -> int:
             _WORKER = threading.Thread(target=run_once,
                                        args=(str(cmd.get("config") or ""),), daemon=True)
             _WORKER.start()
+        elif action == "progress":
+            threading.Thread(target=do_progress,
+                             args=(str(cmd.get("courseKey") or ""),
+                                   str(cmd.get("config") or "")), daemon=True).start()
         elif action == "courses":
             threading.Thread(target=do_courses,
                              args=(str(cmd.get("cookie_file") or ""),), daemon=True).start()

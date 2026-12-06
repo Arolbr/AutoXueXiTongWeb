@@ -29,6 +29,9 @@ const notice = ref("");
 const manual = ref<{ course?: string; chapter?: string; title?: string; reason?: string }[]>([]);
 let close: (() => void) | null = null;
 
+const seenSeq = new Set<number>();
+let lastSeq = 0;
+
 function apply(evt: any) {
   if (scan.value && (evt.type === "lane" && (evt.ratio || 0) > 0)) {
     scan.value = null;      // 人脸/扫码完成、进度恢复 → 自动收起
@@ -103,7 +106,14 @@ async function open() {
   for (const k of Object.keys(lanes)) delete lanes[k];
   try {
     const evts = props.admin ? await api.adminEvents(props.taskId) : await api.events(props.taskId);
-    evts.forEach((e: any) => { try { apply(JSON.parse(e.payload)); } catch {} });
+    // 只补"还没处理过"的事件，靠 seq 去重（WS 推过的不会重复计入）
+  for (const e of evts as any[]) {
+    const seq = Number(e.seq || 0);
+    if (seq && seenSeq.has(seq)) continue;
+    if (seq) seenSeq.add(seq);
+    if (seq > lastSeq) lastSeq = seq;
+    try { apply(JSON.parse(e.payload)); } catch { /* 忽略坏行 */ }
+  }
   } catch {}
   close = connectTask(props.taskId, apply, (st) => { wsState.value = st; });
   pollQueue();

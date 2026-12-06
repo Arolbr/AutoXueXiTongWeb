@@ -217,3 +217,17 @@ tbody tr:hover { background: rgba(255,255,255,.02); }
   .toolbar input { flex: 1 1 100%; }
   th, td { padding: 8px 10px; font-size: 12px; }
 }
+
+/* ---------------- 移动端增强 ---------------- */
+@media (max-width: 720px) {
+  header { padding: 10px 12px; }
+  header .logo { font-size: 16px; }
+  nav { gap: 6px; }
+  nav button { padding: 8px 12px; font-size: 13px; border-radius: 999px; }
+  nav button.primary { box-shadow: 0 4px 14px rgba(79,124,247,.35); }
+  main { padding: 12px 12px 28px; }
+  h2 { font-size: 15px; margin: 14px 0 10px; }
+  button { min-height: 38px; }
+  input, select { min-height: 40px; }
+  .pager { margin-top: 10px; }
+}

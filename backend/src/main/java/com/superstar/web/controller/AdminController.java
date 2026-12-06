@@ -27,6 +27,8 @@ public class AdminController {
     private final TaskMapper taskMapper;
     private final TaskService taskService;
     private final ConfigService configService;
+    private final com.superstar.web.service.CourseService courseService;
+    private final com.superstar.web.service.IniBuilder iniBuilder;
     private final com.superstar.web.service.SettingsService settingsService;
     private final com.superstar.web.ws.AdminSocket adminSocket;
     private final com.superstar.web.ws.UserSocket userSocket;
@@ -34,6 +36,8 @@ public class AdminController {
 
     public AdminController(AppUserMapper userMapper, TaskMapper taskMapper,
                            TaskService taskService, ConfigService configService,
+                           com.superstar.web.service.CourseService courseService,
+                           com.superstar.web.service.IniBuilder iniBuilder,
                            com.superstar.web.service.SettingsService settingsService,
                            com.superstar.web.ws.AdminSocket adminSocket,
                            com.superstar.web.ws.UserSocket userSocket) {
@@ -41,6 +45,8 @@ public class AdminController {
         this.taskMapper = taskMapper;
         this.taskService = taskService;
         this.configService = configService;
+        this.courseService = courseService;
+        this.iniBuilder = iniBuilder;
         this.settingsService = settingsService;
         this.adminSocket = adminSocket;
         this.userSocket = userSocket;
@@ -161,6 +167,73 @@ public class AdminController {
         out.put("account", u.getCxUsername());
         out.set("config", configService.get(u.getCxUsername()));
         return out;
+    }
+
+    /** 代某个用户拉课程列表（用他自己的学习通 Cookie）。 */
+    @GetMapping("/users/{id}/courses")
+    public Object userCourses(@PathVariable Long id, HttpServletRequest req) throws Exception {
+        admin(req);
+        AppUser target = userMapper.selectById(id);
+        if (target == null) throw new ResponseStatusException(HttpStatus.NOT_FOUND, "用户不存在");
+        return courseService.list(target);
+    }
+
+    /** 管理员代用户开任务：板块/课程按管理员选的来，配置和 Cookie 用用户自己的。 */
+    @PostMapping("/users/{id}/tasks")
+    public Object createForUser(@PathVariable Long id,
+                                @RequestBody com.fasterxml.jackson.databind.JsonNode body,
+                                HttpServletRequest req) {
+        admin(req);
+        AppUser target = userMapper.selectById(id);
+        if (target == null) throw new ResponseStatusException(HttpStatus.NOT_FOUND, "用户不存在");
+        if (target.getBanned() != null && target.getBanned() == 1) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "该账号已被封禁，无法代开任务");
+        }
+
+        ObjectNode cfg = (ObjectNode) configService.get(target.getCxUsername()).deepCopy();
+        if (body.has("courseIds")) cfg.set("course_ids", body.get("courseIds"));
+        for (String f : List.of("do_video", "do_document", "do_quiz", "do_homework")) {
+            if (body.has(f)) cfg.set(f, body.get(f));
+        }
+
+        String bans = target.getBanFlags() == null ? "" : target.getBanFlags();
+        for (String mod : List.of("video", "document", "quiz", "homework")) {
+            if (bans.contains(mod) && cfg.path("do_" + mod).asBoolean(false)) {
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                        "该用户的 " + mod + " 板块已被封禁");
+            }
+        }
+        boolean needAi = cfg.path("do_quiz").asBoolean(false) || cfg.path("do_homework").asBoolean(false);
+        if (needAi && cfg.path("ai").path("api_key").asText("").isBlank()) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                    "该用户没配 AI Key，只能代开「视频 / 文档」；章节测验和作业需要他先配 Key");
+        }
+
+        String ini = iniBuilder.stripApiKey(iniBuilder.build(target.getCxUsername(), cfg, ""));
+        Object t = taskService.create(target.getId(), target.getCxUsername(), ini, Integer.MAX_VALUE);
+        configService.save(target.getCxUsername(), cfg);
+        return t;
+    }
+
+    /** 某门课的剩余任务点预览（只统计，不提交）。 */
+    @PostMapping("/users/{id}/progress")
+    public Object courseProgress(@PathVariable Long id,
+                                 @RequestBody Map<String, String> body,
+                                 HttpServletRequest req) {
+        admin(req);
+        AppUser target = userMapper.selectById(id);
+        if (target == null) throw new ResponseStatusException(HttpStatus.NOT_FOUND, "用户不存在");
+        String key = body.getOrDefault("courseKey", "");
+        if ("true".equals(String.valueOf(body.getOrDefault("force", "false")))) {
+            // 需要改 taskService 里的缓存，这里通过新一次扫描覆盖
+            taskService.progressOf(target, key, true);
+        }
+        Object r = taskService.progressOf(target, key);
+        try {
+            adminSocket.signal("progress:" + id + ":" + key);   // 其他管理员页实时同步
+        } catch (Exception ignored) {
+        }
+        return r;
     }
 
     @GetMapping("/settings")

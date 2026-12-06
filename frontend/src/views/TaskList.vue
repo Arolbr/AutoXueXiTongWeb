@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { api, type Task } from "../api";
+import { connectUser } from "../ws";
 import { statusClass, statusText } from "../status";
 
 const emits = defineEmits<{ (e: "open", id: number): void }>();
@@ -61,11 +62,13 @@ async function stop(id: number) {
 }
 
 let timer: number | undefined;
+let closeWs: (() => void) | null = null;
 onMounted(() => {
   refresh();
-  timer = window.setInterval(refresh, 3000);   // 轮询：队列位次变了能自己更新
+  closeWs = connectUser(() => refresh());      // 实时：任务状态一变就刷新
+  timer = window.setInterval(refresh, 10000);  // 兜底轮询（WS 掉了也不至于停更）
 });
-onBeforeUnmount(() => { if (timer) window.clearInterval(timer); });
+onBeforeUnmount(() => { if (timer) window.clearInterval(timer); closeWs?.(); });
 </script>
 
 <template>

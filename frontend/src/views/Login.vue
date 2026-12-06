@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref } from "vue";
-import { api, setMode, setToken } from "../api";
+import { api, deviceId, markLogin, setMode, setToken } from "../api";
 import { connectLogin } from "../ws";
 
 const props = defineProps<{ notice?: string }>();
@@ -49,7 +49,8 @@ async function submit() {
     }
   }, 90000);
   try {
-    const r = await api.login(username.value.trim(), password.value, admin.value ? "admin" : "user");
+    const r = await api.login(username.value.trim(), password.value,
+      admin.value ? "admin" : "user", deviceId());
     loginId = r.loginId;
     close = connectLogin(loginId, onEvent);
   } catch (e: any) {
@@ -77,7 +78,7 @@ async function onEvent(evt: any) {
       stopWatchdog();
       return;
     }
-    const st = await api.loginStatus(loginId, admin.value ? "admin" : "user");
+    const st = await api.loginStatus(loginId, admin.value ? "admin" : "user", deviceId());
     if (!st?.ok || !st.token) {
       error.value = friendly(st?.error || "登录状态异常");
       busy.value = false;
@@ -87,6 +88,7 @@ async function onEvent(evt: any) {
 
     setMode(admin.value);
     setToken(st.token, admin.value);
+    markLogin();
 
     if (admin.value) {
       // 管理员入口：验证这个号是否真的有 admin 权限

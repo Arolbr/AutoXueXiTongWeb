@@ -3,6 +3,17 @@ export interface Task {
   errorCode?: string; errorMsg?: string; createdAt?: string; finishedAt?: string;
 }
 
+/** 设备指纹：同一浏览器所有标签页共用，换设备才变。 */
+export function deviceId(): string {
+  let d = localStorage.getItem("deviceId");
+  if (!d) {
+    d = (crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + Math.random())
+      .replace(/-/g, "").slice(0, 32);
+    localStorage.setItem("deviceId", d);
+  }
+  return d;
+}
+
 export function isAdminMode(): boolean { return localStorage.getItem("mode") === "admin"; }
 
 export function token(): string {
@@ -11,6 +22,24 @@ export function token(): string {
   // 兼容旧版登录（只写过 token）：管理员模式下没有 admin_token 就退回普通 token
   return localStorage.getItem("admin_token") || localStorage.getItem("token") || "";
 }
+
+let loginAt = 0;                 // 刚登录的宽限期，避免自己踢自己
+let kicked = false;
+
+export function markLogin() { loginAt = Date.now(); kicked = false; }
+
+// TRACE-CLEAR：谁清了 token 就打栈，定位"莫名回登录页"
+(function traceClear() {
+  try {
+    const raw = localStorage.removeItem.bind(localStorage);
+    (localStorage as any).removeItem = (k: string) => {
+      if (k === "token" || k === "admin_token") {
+        console.warn("[TRACE-CLEAR] 正在删除", k, new Error().stack);
+      }
+      return raw(k);
+    };
+  } catch { /* ignore */ }
+})();
 
 export function setToken(t: string, admin = false) {
   const key = admin ? "admin_token" : "token";
@@ -59,15 +88,8 @@ async function req<T>(url: string, init?: RequestInit): Promise<T> {
       }
     }
     if (r.status === 401) {
-      msg = msg || "未登录或会话过期";
-      // 会话失效就当场退回登录页，别让用户对着满屏报错自己找「退出」
-      const tk = token();
-      if (tk) {
-        try {
-          window.dispatchEvent(new CustomEvent("superstar:expired", { detail: msg }));
-          window.dispatchEvent(new Event("ss:kicked"));
-        } catch { /* ignore */ }
-      }
+      msg = msg || "登录已失效";
+      console.warn("[session] 401:", url);
     }
     throw new Error(msg || `请求失败（HTTP ${r.status}）`);
   }
@@ -97,12 +119,12 @@ export const api = {
   aiCheck: (apiKey: string, model: string) =>
     req<{ ok: boolean; error?: string }>("/api/ai/check", { method: "POST", body: JSON.stringify({ apiKey, model }) }),
 
-  login: (username: string, password: string, mode: "user" | "admin" = "user") =>
-    req<{ loginId: string }>("/api/auth/login", { method: "POST", body: JSON.stringify({ username, password, mode }) }),
+  login: (username: string, password: string, mode: "user" | "admin" = "user", device = "") =>
+    req<{ loginId: string }>("/api/auth/login", { method: "POST", body: JSON.stringify({ username, password, mode, device }) }),
   loginCaptcha: (loginId: string, value: string) =>
     req<any>("/api/auth/captcha", { method: "POST", body: JSON.stringify({ loginId, value }) }),
-  loginStatus: (loginId: string, mode: "user" | "admin" = "user") =>
-    req<any>("/api/auth/status", { method: "POST", body: JSON.stringify({ loginId, mode }) }),
+  loginStatus: (loginId: string, mode: "user" | "admin" = "user", device = "") =>
+    req<any>("/api/auth/status", { method: "POST", body: JSON.stringify({ loginId, mode, device }) }),
 
 
   settingsSchema: () => req<any[]>("/api/settings/schema"),
@@ -113,6 +135,11 @@ export const api = {
   adminTasks: () => req<any[]>("/api/admin/tasks"),
   adminQueue: () => req<any[]>("/api/admin/queue"),
   adminConcurrency: () => req<{ poolSize: number; running: number }>("/api/admin/concurrency"),
+  adminUserCourses: (id: number) => req<any[]>(`/api/admin/users/${id}/courses`),
+  adminProgress: (id: number, courseKey: string) =>
+    req<any>(`/api/admin/users/${id}/progress`, { method: "POST", body: JSON.stringify({ courseKey }) }),
+  adminCreateForUser: (id: number, payload: any) =>
+    req<any>(`/api/admin/users/${id}/tasks`, { method: "POST", body: JSON.stringify(payload) }),
   setConcurrency: (poolSize: number) =>
     req<any>("/api/admin/concurrency", { method: "PUT", body: JSON.stringify({ poolSize }) }),
   setPriority: (id: number, priority: number) =>

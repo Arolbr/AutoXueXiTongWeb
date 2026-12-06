@@ -57,7 +57,7 @@ function openChannel(
         if (e.code === 4401) {
           // token 失效：让 App 直接退回登录页
           try {
-            window.dispatchEvent(new CustomEvent("superstar:expired", { detail: "登录已过期，请重新登录" }));
+            // 鉴权失败只停止重连，绝不登出（登出只能手动）
           } catch { /* ignore */ }
         }
         return;
@@ -84,9 +84,7 @@ export function connectUser(
   onBanned: () => void,
   onState?: (s: LiveState) => void
 ): () => void {
-  return openChannel("/ws/user", token, (e) => {
-    if (e?.type === "banned") onBanned();
-  }, onState);
+  return openChannel("/ws/user", token, onBanned, onState);
 }
 
 export type WsState = "connecting" | "open" | "closed" | "denied";

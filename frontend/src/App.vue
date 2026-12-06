@@ -11,6 +11,9 @@ import Advanced from "./views/Advanced.vue";
 
 type Tab = "wizard" | "tasks" | "advanced";
 
+const BUILD_TAG = "1206-164604";
+console.info("[build]", BUILD_TAG, "登录态不会再被任何请求失败清掉");
+
 const adminMode = ref(isAdminMode() && !!localStorage.getItem("admin_token"));
 const logged = ref(adminMode.value ? !!localStorage.getItem("admin_token") : !!token());
 const who = ref(adminMode.value
@@ -18,12 +21,28 @@ const who = ref(adminMode.value
   : localStorage.getItem("who") || "");
 const tab = ref<Tab>("wizard");
 const detailId = ref<number | null>(null);
+
+// ---- DIAG：定位"为什么回登录页" ----
+function diag(where: string) {
+  console.info("[DIAG]", where, {
+    logged: logged.value,
+    admin: adminMode.value,
+    mode: localStorage.getItem("mode"),
+    token: (localStorage.getItem("token") || "").slice(0, 6),
+    adminToken: (localStorage.getItem("admin_token") || "").slice(0, 6)
+  });
+}
+(window as any).__diag = diag;
+
+// TRACE-NAV：如果发生整页刷新，能看到这行
+console.info("[TRACE-NAV] App module loaded", performance.now().toFixed(0));
+window.addEventListener("beforeunload", () => console.warn("[TRACE-NAV] 页面即将卸载/刷新"));
+window.addEventListener("error", (e) => console.error("[TRACE-ERR]", e.message, e.filename, e.lineno));
 const kickedNotice = ref(sessionStorage.getItem("kicked") || "");
 
 function onKicked() {
-  kickedNotice.value = sessionStorage.getItem("kicked") || "该账号已在其他设备登录，你已被强制退出";
-  logged.value = false;
-  adminMode.value = false;
+  // 只提示，不登出：登出只能由用户点「退出」触发
+  kickedNotice.value = sessionStorage.getItem("kicked") || "会话状态变化，如数据异常请重新登录";
 }
 
 onMounted(() => window.addEventListener("ss:kicked", onKicked));
@@ -161,9 +180,9 @@ function startUserSocket() {
   closeUser = connectUser(tk, () => forceLogout("该账号已被管理员封禁，请联系管理员"));
 }
 
-function forceLogout(msg: string) {
-  localStorage.setItem("auth_hint", msg);
-  logout();
+function forceLogout(reason: string) {
+  // 只做提示，绝不自动登出（登出必须用户手动点「退出」）
+  kickedNotice.value = reason || "会话状态变化，若数据异常请手动退出后重新登录";
 }
 
 function onBannedEvent(e: Event) {
@@ -172,9 +191,9 @@ function onBannedEvent(e: Event) {
 }
 
 function onExpiredEvent(e: Event) {
-  if (!logged.value) return;                     // 登录页里失败不弹「过期」
-  // 后端原文是「未登录或会话过期」，对用户来说「过期了，请重新登录」更直白
-  forceLogout("登录已过期，请重新登录");
+  // 只提示，不登出
+  const msg = (e as CustomEvent).detail || "会话状态变化";
+  console.warn("[session]", msg);
 }
 
 function onLogged(p: { name: string; admin: boolean }) {
@@ -208,6 +227,7 @@ function logout() {
 }
 
 onMounted(() => {
+  diag("mounted");
   if (logged.value && !adminMode.value) startUserSocket();
   window.addEventListener("superstar:banned", onBannedEvent as EventListener);
   window.addEventListener("superstar:expired", onExpiredEvent as EventListener);
@@ -265,7 +285,7 @@ onBeforeUnmount(() => {
       <div class="logo">SuperStar</div>
       <nav>
         <button :class="{ primary: tab === 'wizard' }" @click="tab = 'wizard'; detailId = null">开始刷课</button>
-        <button :class="{ primary: tab === 'tasks' }" @click="tab = 'tasks'">我的任务</button>
+        <button :class="{ primary: tab === 'tasks' }" @click="tab = 'tasks'; diag('click-tasks')">我的任务</button>
         <button :class="{ primary: tab === 'advanced' }" @click="tab = 'advanced'">高级</button>
       </nav>
       <div class="me">

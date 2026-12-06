@@ -47,6 +47,7 @@ public class AuthController {
             throw new org.springframework.web.server.ResponseStatusException(
                     org.springframework.http.HttpStatus.FORBIDDEN, "该账号已被管理员封禁");
         }
+        setDeviceKeyFrom(body.get("device"));
         String id = loginService.start(username, body.getOrDefault("password", ""));
         return Map.of("loginId", id);
     }
@@ -62,12 +63,31 @@ public class AuthController {
         String id = body.getOrDefault("loginId", "");
         JsonNode res = loginService.status(id);
         if (res.path("ok").asBoolean(false)) {
-            String token = upsert(res, "admin".equals(body.get("mode")));
+            setDeviceKeyFrom(body.get("device"));
+        String token = upsert(res, "admin".equals(body.get("mode")));
             ((ObjectNode) res).put("token", token);
             loginService.close(id);
         }
         return res;
     }
+
+    /** 从请求体/请求头取设备标识。 */
+    private void setDeviceKeyFrom(String fromBody) {
+        String dev = fromBody;
+        if (dev == null || dev.isBlank()) {
+            try {
+                dev = ((jakarta.servlet.http.HttpServletRequest) org.springframework.web.context.request.RequestContextHolder
+                        .currentRequestAttributes().resolveReference("request")).getHeader("X-Device");
+            } catch (Exception ignored) {
+            }
+        }
+        deviceKey = (dev == null || dev.isBlank()) ? "unknown" : dev.trim();
+    }
+
+    /** userId:mode:device -> token，保证同设备反复取状态拿到同一个 token */
+    private static final java.util.Map<String, String> DEVICE_TOKENS = new java.util.concurrent.ConcurrentHashMap<>();
+
+    private String deviceKey = "unknown";
 
     private String upsert(JsonNode res, boolean adminMode) throws Exception {
         String username = res.path("username").asText("");
@@ -93,10 +113,28 @@ public class AuthController {
         u.setCxName(res.path("name").asText(""));
         u.setCxUid(res.path("uid").asText(""));
         u.setCxCookies(json.writeValueAsString(res.path("cookies")));
+        // ---- token 规则（最终版）----
+        // 1) 同设备 / 设备未知 / 首次带设备 → 一律复用已有 token（怎么刷新都不换）
+        // 2) 只有"换了一台设备"才生成新 token，让旧设备失效
+        String dev = (deviceKey == null ? "" : deviceKey.trim());
+        boolean devKnown = !dev.isEmpty() && !"unknown".equals(dev);
+        String oldToken = adminMode ? u.getAdminToken() : u.getToken();
+        String storedDev = u.getDeviceId() == null ? "" : u.getDeviceId().trim();
+        boolean deviceChanged = devKnown && !storedDev.isEmpty() && !dev.equals(storedDev);
+
+        if (!deviceChanged && oldToken != null && !oldToken.isBlank()) {
+            if (devKnown && !dev.equals(storedDev)) {
+                u.setDeviceId(dev);
+                userMapper.updateById(u);
+            }
+            return oldToken;
+        }
+
         String fresh = UUID.randomUUID().toString().replace("-", "");
+        u.setDeviceId(dev);
         if (adminMode) u.setAdminToken(fresh); else u.setToken(fresh);
         u.setLastLoginAt(LocalDateTime.now());
         if (u.getId() == null) userMapper.insert(u); else userMapper.updateById(u);
-        return adminMode ? u.getAdminToken() : u.getToken();
+        return fresh;
     }
 }
