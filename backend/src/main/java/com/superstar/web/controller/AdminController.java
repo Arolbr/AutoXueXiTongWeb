@@ -27,18 +27,21 @@ public class AdminController {
     private final TaskMapper taskMapper;
     private final TaskService taskService;
     private final ConfigService configService;
+    private final com.superstar.web.service.SettingsService settingsService;
     private final com.superstar.web.ws.AdminSocket adminSocket;
     private final com.superstar.web.ws.UserSocket userSocket;
     private final ObjectMapper json = new ObjectMapper();
 
     public AdminController(AppUserMapper userMapper, TaskMapper taskMapper,
                            TaskService taskService, ConfigService configService,
+                           com.superstar.web.service.SettingsService settingsService,
                            com.superstar.web.ws.AdminSocket adminSocket,
                            com.superstar.web.ws.UserSocket userSocket) {
         this.userMapper = userMapper;
         this.taskMapper = taskMapper;
         this.taskService = taskService;
         this.configService = configService;
+        this.settingsService = settingsService;
         this.adminSocket = adminSocket;
         this.userSocket = userSocket;
     }
@@ -158,6 +161,24 @@ public class AdminController {
         out.put("account", u.getCxUsername());
         out.set("config", configService.get(u.getCxUsername()));
         return out;
+    }
+
+    @GetMapping("/settings")
+    public Object settings(HttpServletRequest req) {
+        admin(req);
+        return settingsService.all();
+    }
+
+    @PutMapping("/settings")
+    public Map<String, Object> saveSettings(@RequestBody Map<String, String> body, HttpServletRequest req) {
+        admin(req);
+        body.forEach((k, v) -> {
+            settingsService.put(k, v);
+            if ("pool_size".equals(k)) {
+                try { taskService.setPoolSize(Integer.parseInt(v)); } catch (Exception ignored) { }
+            }
+        });
+        return Map.of("ok", true);
     }
 
     @GetMapping("/concurrency")

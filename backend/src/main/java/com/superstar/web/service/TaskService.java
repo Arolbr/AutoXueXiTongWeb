@@ -60,6 +60,7 @@ public class TaskService {
     private final TaskSocket socket;
     private final com.superstar.web.mapper.AppUserMapper userMapperRef;
     private final ConfigService configService;
+    private final SettingsService settingsService;
     private final IniBuilder iniBuilder;
     private final com.superstar.web.ws.AdminSocket admin;
 
@@ -85,13 +86,14 @@ public class TaskService {
     public TaskService(TaskMapper taskMapper, TaskEventMapper eventMapper,
                        TaskSocket socket,
                        com.superstar.web.mapper.AppUserMapper userMapperRef,
-                       ConfigService configService, IniBuilder iniBuilder,
+                       ConfigService configService, SettingsService settingsService, IniBuilder iniBuilder,
                        com.superstar.web.ws.AdminSocket admin) {
         this.taskMapper = taskMapper;
         this.eventMapper = eventMapper;
         this.socket = socket;
         this.userMapperRef = userMapperRef;
         this.configService = configService;
+        this.settingsService = settingsService;
         this.iniBuilder = iniBuilder;
         this.admin = admin;
     }
@@ -196,7 +198,7 @@ public class TaskService {
 
     @PostConstruct
     public void init() {
-        poolSize = Math.max(1, poolSize);
+        poolSize = Math.max(1, settingsService.getInt("pool_size", poolSize));
         log.info("任务线程池上限 {}（每个任务会拉起一个独立 Python 进程）", poolSize);
     }
 
@@ -260,7 +262,11 @@ public class TaskService {
         synchronized (QUEUE_LOCK) {
             QUEUE_LOCK.notifyAll();
         }
-        log.info("并发上限调整为 {}", this.poolSize);
+        try {
+            settingsService.put("pool_size", String.valueOf(this.poolSize));
+        } catch (Exception ignored) {
+        }
+        log.info("并发上限调整为 {}（已写入数据库）", this.poolSize);
         admin.signal("queue");
     }
 

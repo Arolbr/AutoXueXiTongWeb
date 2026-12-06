@@ -19,15 +19,17 @@ public class AuthController {
 
     /** 唯一管理员账号（可在 application.yml 覆盖） */
     @org.springframework.beans.factory.annotation.Value("${superstar.admin-account:}")
-    private String adminAccount;
+    private String adminAccount;   // yml 兜底；优先用数据库 sys_setting
+    private final com.superstar.web.service.SettingsService settingsService;
 
     private final LoginService loginService;
     private final AppUserMapper userMapper;
     private final ObjectMapper json = new ObjectMapper();
 
-    public AuthController(LoginService loginService, AppUserMapper userMapper) {
+    public AuthController(LoginService loginService, AppUserMapper userMapper, com.superstar.web.service.SettingsService settingsService) {
         this.loginService = loginService;
         this.userMapper = userMapper;
+        this.settingsService = settingsService;
     }
 
     @PostMapping("/login")
@@ -78,8 +80,16 @@ public class AuthController {
             u.setCreatedAt(LocalDateTime.now());
         }
         // 管理员有且只有一个：账号匹配才是管理员，其他人一律降为普通用户
-        boolean isAdmin = adminAccount != null && adminAccount.equals(u.getCxUsername());
-        u.setIsAdmin(isAdmin ? 1 : 0);
+        // 管理员账号：优先用数据库 sys_setting，其次 yml 兜底；两者都空则不动现状
+        String dbAdmin = settingsService.get("admin_account", "");
+        String effectiveAdmin = dbAdmin != null && !dbAdmin.isBlank()
+                ? dbAdmin.trim()
+                : (adminAccount == null ? "" : adminAccount.trim());
+        if (!effectiveAdmin.isEmpty()) {
+            u.setIsAdmin(effectiveAdmin.equals(u.getCxUsername()) ? 1 : 0);
+        } else if (u.getIsAdmin() == null) {
+            u.setIsAdmin(0);
+        }
         u.setCxName(res.path("name").asText(""));
         u.setCxUid(res.path("uid").asText(""));
         u.setCxCookies(json.writeValueAsString(res.path("cookies")));
