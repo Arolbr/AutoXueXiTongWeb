@@ -340,7 +340,7 @@ onBeforeUnmount(() => {
               <input type="checkbox" v-model="u.banned" @change="toggleBanned(u)" /><span></span>
             </label>
           </td>
-          <td data-label="板块" class="mods">
+          <td data-label="板块" class="mods grid">
             <button v-for="m in MODULES" :key="m.key" class="chip"
                     :class="{ banned: banList(u).includes(m.key) }"
                     @click="toggleModule(u, m.key)">{{ m.label }}</button>
@@ -446,7 +446,12 @@ onBeforeUnmount(() => {
 .err { color: #ff6b6b; }
 .ok { color: #7fd18b; font-size: 12px; }
 .hint { color: #7f8b9e; font-size: 12px; }
-.mods { display: flex; gap: 6px; flex-wrap: wrap; }
+.mods { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+/* 板块四个按钮排成 2×2，保证每一行高度、基线完全一样 */
+.mods.grid { display: grid; grid-template-columns: repeat(2, 68px); gap: 6px; justify-content: start; }
+.mods.grid .chip { width: 68px; padding: 4px 0; text-align: center; }
+/* 四个板块按钮统一宽度，避免 "视频" 短、"章节测验" 长 造成视觉错位 */
+.mods .chip { flex: 0 0 auto; min-width: 62px; text-align: center; line-height: 1.4; }
 .chip { font-size: 12px; padding: 3px 8px; border-radius: 999px; background: #1a1f29; border: 1px solid #2b3240; }
 .chip.banned { background: #3a1f1f; border-color: #7a2c2c; color: #ff9a9a; text-decoration: line-through; }
 .mini { font-size: 11px; padding: 2px 6px; margin-left: 6px; }
@@ -498,7 +503,8 @@ onBeforeUnmount(() => {
     font-size: 12px;
     flex: 0 0 auto;
   }
-  table.cards td.mods { justify-content: flex-end; flex-wrap: wrap; }
+  table.cards td.mods { justify-content: flex-end; flex-wrap: wrap; align-items: center; gap: 8px; }
+  table.cards td.mods.grid { display: grid; grid-template-columns: repeat(2, 72px); grid-template-rows: repeat(2, auto); gap: 6px; justify-content: end; }
   table.cards td.mods::before { margin-right: auto; }
   table.cards tr:hover { background: #11161f; }
   .dialog { width: auto; max-width: 92vw; }
