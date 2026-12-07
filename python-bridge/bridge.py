@@ -65,7 +65,7 @@ def _attach_log_bridge() -> None:
             emit(type="log", level=record.levelname,
                  code=getattr(record, "code", "") or "", msg=msg[:2000])
             # 人脸/扫码：学习通要求手机 App 完成，网页端改为弹二维码
-            if "人脸" in msg or "扫码" in msg:
+            if ("扫码" in msg) or ("核验" in msg and "手机" in msg) or ("人脸" in msg and "手机" in msg):
                 # 人脸/二维码页常常是异步渲染的：第一张截图可能还是空白。
                 # 这里等一下再截，最多试 3 次，取第一张非空的。
                 shot = ""

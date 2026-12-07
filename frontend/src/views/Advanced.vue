@@ -9,6 +9,41 @@ const values = ref<Record<string, any>>({});
 const msg = ref("");
 const busy = ref(false);
 
+// ---- 人脸视频 ----
+const face = ref<{ configured: boolean; path: string }>({ configured: false, path: "" });
+const faceMsg = ref("");
+const faceBusy = ref(false);
+
+async function loadFace() {
+  try { face.value = await api.faceStatus(); } catch { /* 忽略 */ }
+}
+
+async function onFacePick(e: Event) {
+  const inp = e.target as HTMLInputElement;
+  const f = inp.files?.[0];
+  inp.value = "";
+  if (!f) return;
+  faceBusy.value = true;
+  faceMsg.value = "上传并转码中（照片约需 5~10 秒）…";
+  try {
+    const r = await api.faceUpload(f);
+    faceMsg.value = `已配置：${r.sizeMB} MB`;
+    await loadFace();
+  } catch (err: any) {
+    faceMsg.value = err.message;
+  } finally {
+    faceBusy.value = false;
+  }
+}
+
+async function clearFace() {
+  if (!confirm("删除已配置的人脸视频？")) return;
+  faceBusy.value = true;
+  try { await api.faceClear(); faceMsg.value = "已删除"; await loadFace(); }
+  catch (err: any) { faceMsg.value = err.message; }
+  finally { faceBusy.value = false; }
+}
+
 async function load() {
   busy.value = true;
   try {
@@ -49,11 +84,31 @@ function groups() {
   return g;
 }
 
-onMounted(load);
+onMounted(async () => { await load(); await loadFace(); });
 </script>
 
 <template>
   <section class="adv">
+    <h2>人脸核验（自动通过）</h2>
+    <div class="card">
+      <h3>人脸视频</h3>
+      <div class="facrow">
+        <span class="pill" :class="face.configured ? 'on' : 'off'">
+          {{ face.configured ? "已配置" : "未配置（走人工）" }}
+        </span>
+        <label class="upload">
+          选择照片 / 视频 / .y4m
+          <input type="file" accept="image/*,video/*,.y4m" @change="onFacePick" :disabled="faceBusy" />
+        </label>
+        <button v-if="face.configured" class="danger" @click="clearFace" :disabled="faceBusy">删除</button>
+      </div>
+      <p class="help">
+        上传一张本人正脸照即可（自动转成 Chrome 假摄像头用的 Y4M）。文件只存在你自己账号下，不会共享。
+      </p>
+      <p class="help" v-if="faceMsg">{{ faceMsg }}</p>
+      <p class="help" v-if="face.configured">路径：{{ face.path }}</p>
+    </div>
+
     <h2>高级设置</h2>
     <p class="hint">不改也没关系——默认值就是大多数人用的。这里只是把 config.ini 里的可调项搬上来。</p>
 

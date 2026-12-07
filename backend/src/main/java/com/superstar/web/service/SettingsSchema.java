@@ -52,7 +52,7 @@ public class SettingsSchema {
             new Field("ai.review_max_rounds", "ai", "单题最多复查轮数", "number", 10, null,
                     "投票制上限"),
             // 运行
-            new Field("runtime.max_minutes_per_course", "runtime", "单课时间上限（分钟）", "number", 90, null,
+            new Field("runtime.max_minutes_per_course", "runtime", "单课时间上限（分钟）", "number", 0, null,
                     "0 = 不限制"),            new Field("runtime.lanes_foreground", "runtime", "非视频泳道可切前台", "bool", true, null,
                     "关闭后全部后台跑，视频更稳"),
             // 网络

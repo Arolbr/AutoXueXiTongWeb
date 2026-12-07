@@ -36,6 +36,7 @@ public class SchemaMigrator implements ApplicationRunner {
             new Col("app_user", "cx_cookies", "ALTER TABLE app_user ADD COLUMN cx_cookies LONGTEXT"),
             new Col("app_user", "banned", "ALTER TABLE app_user ADD COLUMN banned INT DEFAULT 0"),
             new Col("app_user", "device_id", "ALTER TABLE app_user ADD COLUMN device_id VARCHAR(64)"),
+            new Col("app_user", "face_y4m", "ALTER TABLE app_user ADD COLUMN face_y4m VARCHAR(255)"),
             new Col("app_user", "admin_token", "ALTER TABLE app_user ADD COLUMN admin_token VARCHAR(64)"),
             new Col("app_user", "ban_flags", "ALTER TABLE app_user ADD COLUMN ban_flags VARCHAR(255)"),
             new Col("ip_node", "tasks", "ALTER TABLE ip_node ADD COLUMN tasks INT DEFAULT 0"),

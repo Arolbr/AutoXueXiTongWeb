@@ -596,6 +596,14 @@ public class TaskService {
             pb.environment().put("SUPERSTAR_HOME", superstarHome);
             String profileTag = "chrome-profile-" + taskId + "-" + System.currentTimeMillis();
             pb.environment().put("SUPERSTAR_PROFILE", profileTag);
+            // 人脸：该用户自己的 y4m，没有就不设（走人工）
+            try {
+                com.superstar.web.entity.AppUser fu = userMapperRef.selectById(task.getUserId());
+                if (fu != null && fu.getFaceY4m() != null && !fu.getFaceY4m().isBlank()) {
+                    pb.environment().put("SUPERSTAR_FACE_Y4M", fu.getFaceY4m());
+                }
+            } catch (Exception ignored) {
+            }
             pb.redirectErrorStream(false);
             Process proc = pb.start();
             running.put(taskId, proc);

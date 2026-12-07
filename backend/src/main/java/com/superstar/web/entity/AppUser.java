@@ -17,7 +17,9 @@ public class AppUser {
     private String cxUid;
     private String token;
     /** 最近一次登录的设备标识：同设备复用 token，换设备才踢人 */
-    private String deviceId;           // 普通会话
+    private String deviceId;
+    /** 人脸假摄像头视频（Y4M）的相对路径，空=走人工 */
+    private String faceY4m;           // 普通会话
     private String adminToken;      // 管理员会话（与普通会话互不影响）           // 网页会话令牌
     private String cxCookies;       // 学习通 cookie 快照（JSON）
     private Integer quota;

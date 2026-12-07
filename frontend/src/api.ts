@@ -96,7 +96,25 @@ async function req<T>(url: string, init?: RequestInit): Promise<T> {
   return r.json() as Promise<T>;
 }
 
+async function uploadFile(url: string, file: File): Promise<any> {
+  const fd = new FormData();
+  fd.append("file", file);
+  const r = await fetch(url, {
+    method: "POST",
+    headers: { "X-Token": token(), "X-Device": deviceId() },
+    body: fd
+  });
+  const text = await r.text();
+  let j: any = {};
+  try { j = JSON.parse(text); } catch { j = { error: text }; }
+  if (!r.ok) throw new Error(j.message || j.error || `上传失败(${r.status})`);
+  return j;
+}
+
 export const api = {
+  faceStatus: () => req<{ configured: boolean; path: string }>("/api/face/status"),
+  faceUpload: (file: File) => uploadFile("/api/face/upload", file),
+  faceClear: () => req<any>("/api/face", { method: "DELETE" }),
   tasks: () => req<Task[]>("/api/tasks"),
   create: (payload: any) => req<Task>("/api/tasks", { method: "POST", body: JSON.stringify(payload) }),
   quota: () => req<{ quota: number; active: number }>("/api/tasks/quota"),
