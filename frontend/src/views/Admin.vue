@@ -501,7 +501,28 @@ onBeforeUnmount(() => {
     flex: 0 0 auto;
   }
   table.cards td.mods { justify-content: flex-end; flex-wrap: wrap; align-items: center; gap: 8px; }
-  table.cards td.mods.grid { display: grid; grid-template-columns: repeat(2, 72px); grid-template-rows: repeat(2, auto); gap: 6px; justify-content: end; }
+  /* 手机端：板块四格等分整行，不再固定 72px 导致溢出/错位 */
+  table.cards td.mods.grid {
+    display: flex;
+    gap: 6px;
+    width: 100%;
+    flex-wrap: nowrap;
+    justify-content: flex-start;
+    align-items: center;
+  }
+  table.cards td.mods.grid .chip {
+    flex: 1 1 0;
+    min-width: 0;
+    width: auto;
+    padding: 6px 2px;
+    font-size: 11px;
+    line-height: 1.2;
+    text-align: center;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  table.cards td.mods.grid::before { flex: 0 0 auto; margin-right: 2px; }
   table.cards td.mods::before { margin-right: auto; }
   table.cards tr:hover { background: #11161f; }
   .dialog { width: auto; max-width: 92vw; }

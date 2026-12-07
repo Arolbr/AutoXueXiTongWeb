@@ -7,6 +7,7 @@ import TaskList from "./views/TaskList.vue";
 import Admin from "./views/Admin.vue";
 import Login from "./views/Login.vue";
 import Wizard from "./views/Wizard.vue";
+import QuoteBar from "./components/QuoteBar.vue";
 import Advanced from "./views/Advanced.vue";
 
 type Tab = "wizard" | "tasks" | "advanced";
@@ -276,6 +277,7 @@ onBeforeUnmount(() => {
         <button class="ghost" @click="logout">退出</button>
       </div>
     </header>
+    <QuoteBar />
     <main class="wide"><Admin /></main>
   </template>
 
