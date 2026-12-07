@@ -23,6 +23,11 @@ const who = ref(adminMode.value
 const tab = ref<Tab>("wizard");
 const detailId = ref<number | null>(null);
 
+// 手机端：字幕不放进导航栏（否则导航变厚），改为导航下方单独一条
+const mq = window.matchMedia("(max-width: 720px)");
+const isMobile = ref(mq.matches);
+mq.addEventListener("change", (e) => { isMobile.value = e.matches; });
+
 // ---- DIAG：定位"为什么回登录页" ----
 function diag(where: string) {
   console.info("[DIAG]", where, {
@@ -270,21 +275,27 @@ onBeforeUnmount(() => {
   <!-- 管理员：只有管理功能 -->
   <template v-else-if="adminMode">
     <header class="admin-head">
-      <div class="logo admin">SuperStar 管理后台</div>
+      <div class="logoBlock">
+        <div class="logo admin">SuperStar 管理后台</div>
+        <QuoteBar v-if="!isMobile" compact />
+      </div>
       <div class="me">
         <span>{{ who }}</span>
         <button class="ghost" @click="switchToUser">切换到刷课</button>
         <button class="ghost" @click="logout">退出</button>
       </div>
     </header>
-    <QuoteBar />
+    <QuoteBar v-if="isMobile" class="mobileQuote" />
     <main class="wide"><Admin /></main>
   </template>
 
   <!-- 普通用户：看不到管理 -->
   <template v-else>
     <header>
-      <div class="logo">SuperStar</div>
+      <div class="logoBlock">
+        <div class="logo">SuperStar</div>
+        <QuoteBar v-if="!isMobile" compact />
+      </div>
       <nav>
         <button :class="{ primary: tab === 'wizard' }" @click="tab = 'wizard'; detailId = null">开始刷课</button>
         <button :class="{ primary: tab === 'tasks' }" @click="tab = 'tasks'; diag('click-tasks')">我的任务</button>
@@ -295,6 +306,8 @@ onBeforeUnmount(() => {
         <button class="ghost" @click="logout">退出</button>
       </div>
     </header>
+
+    <QuoteBar v-if="isMobile" class="mobileQuote" />
 
     <main class="with-tabbar">
       <Wizard v-if="tab === 'wizard'" @started="(id: number) => { detailId = id; tab = 'tasks'; }" />
@@ -349,6 +362,14 @@ header {
   background: rgba(11,14,20,.86); backdrop-filter: blur(8px);
 }
 header.admin-head { border-bottom-color: rgba(255,150,90,.28); }
+.mobileQuote { display: block; }
+@media (max-width: 720px) {
+  .mobileQuote :deep(.quote) { padding: 4px 8px 0; }
+  .mobileQuote :deep(.mask) { padding: 4px 8px; border-radius: 6px; }
+  .mobileQuote :deep(.text) { font-size: 11px; letter-spacing: .6px; }
+  .mobileQuote :deep(.copy) { padding-right: 70px; }
+}
+.logoBlock { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
 .logo {
   font-weight: 700; letter-spacing: 1px;
   background: linear-gradient(120deg, #7aa2ff, #b98cff);
@@ -371,7 +392,8 @@ main.wide { max-width: 1400px; }
     -webkit-backdrop-filter: none;
     backdrop-filter: none;
   }
-  .logo { font-size: 15px; letter-spacing: .5px; }
+  .logo { font-size: 14px; letter-spacing: .3px; }
+  header { padding: 8px 12px; }
   .me { font-size: 12px; gap: 8px; }
   .me span { max-width: 34vw; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   header.admin-head { flex-wrap: wrap; }
@@ -401,10 +423,15 @@ main.wide { max-width: 1400px; }
 
 @media (max-width: 420px) {
   header nav button { font-size: 12.5px; padding: 8px 4px; }
-  .me span { display: none; }
+  /* 窄屏也要保留用户名：只压缩宽度 + 省略号，不隐藏 */
+  .me span { max-width: 24vw; font-size: 12px; }
 }
 
 @media (max-width: 900px) {
-  .me { width: 100%; justify-content: flex-end; }
+  /* 顶栏第一行：logo 在左、用户/退出在右，同一行不换行 */
+  header { flex-wrap: nowrap; align-items: center; }
+  .logoBlock { flex: 1 1 auto; min-width: 0; }
+  .me { width: auto; flex: 0 0 auto; justify-content: flex-end; }
+  .logo { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 }
 </style>

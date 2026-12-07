@@ -10,6 +10,8 @@ const QUOTES = [
   "有人说当速度超越光速，那么就可以跨越时空，改变过去，窥视未来。"
 ];
 
+const props = defineProps<{ compact?: boolean }>();
+
 const idx = ref(0);
 const text = computed(() => QUOTES[idx.value]);
 const scroll = computed(() => text.value.length > 18);
@@ -17,12 +19,17 @@ const scroll = computed(() => text.value.length > 18);
 const duration = computed(() => Math.min(40, Math.max(14, text.value.length * 0.42)));
 
 onMounted(() => {
-  idx.value = Math.floor(Math.random() * QUOTES.length);
+  // 同一页面里的多个实例共用一句；刷新页面才换
+  const w = window as any;
+  if (typeof w.__quoteIdx !== "number") {
+    w.__quoteIdx = Math.floor(Math.random() * QUOTES.length);
+  }
+  idx.value = w.__quoteIdx;
 });
 </script>
 
 <template>
-  <div class="quote">
+  <div class="quote" :class="{ compact: props.compact }">
     <div class="mask">
       <div v-if="!scroll" class="still">
         <span class="text">{{ text }}</span>
@@ -38,6 +45,10 @@ onMounted(() => {
 
 <style scoped>
 .quote { padding: 10px 18px 6px; }
+.quote.compact { padding: 0; max-width: 320px; }
+.quote.compact .mask { padding: 4px 10px; border-radius: 8px; }
+.quote.compact .text { font-size: 11.5px; letter-spacing: 1px; }
+.quote.compact .copy { padding-right: 90px; }
 .mask {
   overflow: hidden;
   border-radius: 12px;
@@ -79,6 +90,7 @@ onMounted(() => {
 }
 
 @media (max-width: 720px) {
+  .quote.compact { display: none; }
   .quote { padding: 8px 10px 4px; }
   .mask { padding: 8px 10px; }
   .text { font-size: 12.5px; letter-spacing: 1.2px; }
