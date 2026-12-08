@@ -163,6 +163,34 @@ def _login_error_text(exc: BaseException) -> str:
 
 
 # ---------------------------------------------------------------- 登录 ----
+def do_check(config_text: str) -> None:
+    """只用 cookie 校验登录态，不重新登录：给"代开任务前检查"用。"""
+    try:
+        import tempfile as _tf
+
+        from superstar.config import Config
+        from superstar.http import ChaoxingSession
+        from superstar.login import Login
+
+        if config_text.strip():
+            tmp = pathlib.Path(_tf.mkdtemp(prefix="ss-check-")) / "config.ini"
+            tmp.write_text(config_text, encoding="utf-8")
+            cfg = load(tmp)
+        else:
+            try:
+                cfg = load(None)
+            except Exception:
+                cfg = Config()
+
+        session = ChaoxingSession(cfg)
+        info = Login(session, cfg).run(force=False) or {}
+        name = info.get("name") or info.get("nick") or ""
+        emit(type="check", ok=bool(name), name=name,
+             uid=session.s.cookies.get("_uid", ""))
+    except Exception as exc:  # noqa: BLE001
+        emit(type="check", ok=False, error=f"{type(exc).__name__}: {exc}")
+
+
 def do_progress(course_key: str, config_text: str = "") -> None:
     """统计某门课还剩多少任务点（视频/文档/音频/其他），不做任何提交。"""
     try:
@@ -262,10 +290,36 @@ def do_login(username: str, password: str) -> None:
             cfg = Config()
         cfg.account.username = username
         cfg.account.password = password
+        # 网页登录：验证码先自动识别（ddddocr），识别不出来再弹窗让人输
+        cfg.account.captcha_mode = "auto"
         cfg.storage.cookie_file = Path(tempfile.mkdtemp(prefix="ss-login-")) / "cookies.json"
 
+        # 关键：把"验证码"接到网页弹窗上，否则需要验证码时会卡在控制台输入
+        set_prompt_hook(_captcha_hook)
+        emit(type="log", level="INFO", code="", msg=f"开始登录：{username}")
         session = ChaoxingSession(cfg)
-        info = Login(session, cfg).run(force=True) or {}
+        # 登录看门狗：110 秒还没结果就明确报错，别让前端干等
+        import threading as _th
+
+        _box: dict = {}
+
+        def _do() -> None:
+            try:
+                _box["info"] = Login(session, cfg).run(force=True) or {}
+            except BaseException as _e:  # noqa: BLE001
+                _box["err"] = _e
+
+        _t = _th.Thread(target=_do, daemon=True)
+        _t.start()
+        _t.join(110)
+        if _t.is_alive():
+            emit(type="login", ok=False,
+                 error="登录超时：110 秒内学习通没有返回（可能卡在验证码或网络）",
+                 detail="login watchdog timeout", code="E1002")
+            return
+        if "err" in _box:
+            raise _box["err"]
+        info = _box.get("info") or {}
         name = info.get("name") or info.get("nick") or info.get("uname") or username
         uid = session.s.cookies.get("_uid", "")
         cookies = {k: v for k, v in session.s.cookies.items()}
@@ -348,6 +402,16 @@ def run_once(config_text: str) -> None:
 def main() -> int:
     global _WORKER
 
+    # 预热 OCR：ddddocr 在子线程里初始化会偶发死锁，趁主线程先加载好
+    try:
+        from superstar import captcha as _cap
+
+        _name = _cap.warmup()
+        emit(type="log", level="INFO", code="",
+             msg=f"OCR 预热完成（{_name or '无可用引擎，将转人工'}）")
+    except Exception as _e:  # noqa: BLE001
+        emit(type="log", level="WARN", code="", msg=f"OCR 预热失败（将转人工）: {_e}")
+
     emit(type="hello", version=version_label())
     for line in sys.stdin:
         line = line.strip()
@@ -368,6 +432,9 @@ def main() -> int:
             _WORKER = threading.Thread(target=run_once,
                                        args=(str(cmd.get("config") or ""),), daemon=True)
             _WORKER.start()
+        elif action == "check":
+            threading.Thread(target=do_check, args=(str(cmd.get("config") or ""),),
+                             daemon=True).start()
         elif action == "progress":
             threading.Thread(target=do_progress,
                              args=(str(cmd.get("courseKey") or ""),

@@ -108,6 +108,57 @@ public class TaskService {
 
 
     /** 调 bridge 的 progress 命令，返回该课剩余任务点。 */
+    /** 检查某用户的 cookie 是否还有效（代开任务前用）。 */
+    public boolean checkCookie(com.superstar.web.entity.AppUser user) {
+        try {
+            java.nio.file.Path dir = java.nio.file.Path.of("data", "cookies");
+            java.nio.file.Files.createDirectories(dir);
+            java.nio.file.Path f = dir.resolve("cookies-" + user.getId() + ".json");
+            var root = json.createObjectNode();
+            root.put("_username", user.getCxUsername());
+            root.set("cookies", json.readTree(user.getCxCookies() == null ? "{}" : user.getCxCookies()));
+            java.nio.file.Files.writeString(f, root.toString());
+
+            com.fasterxml.jackson.databind.node.ObjectNode cfg =
+                    (com.fasterxml.jackson.databind.node.ObjectNode) configService.get(user.getCxUsername()).deepCopy();
+            cfg.set("course_ids", json.createArrayNode());
+            String ini = iniBuilder.build(user.getCxUsername(), cfg, "");
+            String p0 = f.toAbsolutePath().toString().replace("\\", "/");
+            ini = ini.replaceAll("(?m)^cookie_file =.*$", "cookie_file = " + p0);
+            if (!ini.contains("cookie_file")) {
+                ini = ini.replace("[storage]", "[storage]\ncookie_file = " + p0);
+            }
+
+            ProcessBuilder pb = new ProcessBuilder(python, "-X", "utf8", bridge);
+            pb.directory(new File("."));
+            pb.redirectErrorStream(true);
+            pb.environment().put("SUPERSTAR_HOME", superstarHome);
+            Process proc = pb.start();
+            var w = new BufferedWriter(new java.io.OutputStreamWriter(
+                    proc.getOutputStream(), java.nio.charset.StandardCharsets.UTF_8));
+            w.write(json.writeValueAsString(Map.of("cmd", "check", "config", ini)));
+            w.write("\n");
+            w.flush();
+
+            long deadline = System.currentTimeMillis() + 60_000;
+            try (var r = new BufferedReader(new java.io.InputStreamReader(
+                    proc.getInputStream(), java.nio.charset.StandardCharsets.UTF_8))) {
+                String line;
+                while (System.currentTimeMillis() < deadline && (line = r.readLine()) != null) {
+                    if (line.contains("\"check\"") && line.contains("\"type\"")) {
+                        var node = json.readTree(line);
+                        return node.path("ok").asBoolean(false);
+                    }
+                }
+            } finally {
+                proc.destroyForcibly();
+            }
+        } catch (Exception e) {
+            log.warn("检查 cookie 失败: {}", e.toString());
+        }
+        return false;
+    }
+
     public Object progressOf(com.superstar.web.entity.AppUser user, String courseKey, boolean force) {
         if (force) {
             progressCache.evict(user.getId(), courseKey);
@@ -184,6 +235,49 @@ public class TaskService {
             return Map.of("ok", false, "error", "读取进度失败: " + e);
         }
         return Map.of("ok", false, "error", "读取进度失败（bridge 无 progress 输出）");
+    }
+
+    /**
+     * 清扫僵尸 Chrome：命令行里带 chrome-profile-<taskId>- 的进程，
+     * 如果那个任务已经不在 running 里，就直接杀掉。
+     * 每 3 分钟跑一次，任务结束也会调用一次。
+     */
+    @org.springframework.scheduling.annotation.Scheduled(fixedDelay = 180_000)
+    public void sweepOrphanChrome() {
+        try {
+            String ps = "Get-CimInstance Win32_Process -Filter \"Name='chrome.exe'\" "
+                    + "| Where-Object { $_.CommandLine -like '*chrome-profile*' } "
+                    + "| ForEach-Object { \"$($_.ProcessId)|$($_.CommandLine)\" }";
+            Process p = new ProcessBuilder("powershell", "-NoProfile", "-Command", ps)
+                    .redirectErrorStream(true).start();
+            try (var r = new BufferedReader(new java.io.InputStreamReader(
+                    p.getInputStream(), java.nio.charset.StandardCharsets.UTF_8))) {
+                String line;
+                int killed = 0;
+                while ((line = r.readLine()) != null) {
+                    int bar = line.indexOf('|');
+                    if (bar <= 0) continue;
+                    String pidStr = line.substring(0, bar).trim();
+                    String cmd = line.substring(bar + 1);
+                    java.util.regex.Matcher m = java.util.regex.Pattern
+                            .compile("chrome-profile-(\\d+)-").matcher(cmd);
+                    Long ownerTask = m.find() ? Long.valueOf(m.group(1)) : null;
+                    boolean alive = ownerTask != null && running.containsKey(ownerTask);
+                    if (!alive) {
+                        try {
+                            new ProcessBuilder("taskkill", "/PID", pidStr, "/T", "/F")
+                                    .redirectErrorStream(true).start().waitFor(10,
+                                            java.util.concurrent.TimeUnit.SECONDS);
+                            killed++;
+                        } catch (Exception ignored) {
+                        }
+                    }
+                }
+                if (killed > 0) log.info("清扫僵尸 Chrome：杀掉 {} 个进程", killed);
+            }
+        } catch (Exception e) {
+            log.debug("清扫 Chrome 失败: {}", e.toString());
+        }
     }
 
     /** 杀掉命令行里带某段 profile 标识的 chrome（只动我们自己的，不碰用户浏览器）。 */

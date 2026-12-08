@@ -262,12 +262,17 @@ SuperStarWebService/
 ├── python-bridge/bridge.py     与 Python 核心通讯的 JSONL 桥
 ├── docs/
 │   ├── PROTOCOL.md             桥接协议
+│   ├── CHANGELOG.md            更新记录
 │   └── schema.sql              只含表结构的建库脚本
 ├── init-mysql.bat              一键建库建表
 └── README.md
 ```
 
 ---
+
+## 更新记录
+
+见 [docs/CHANGELOG.md](docs/CHANGELOG.md)。当前版本对应核心 `Kanade-2.11 version`。
 
 ## 常见问题
 

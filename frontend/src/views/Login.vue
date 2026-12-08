@@ -45,9 +45,9 @@ async function submit() {
   watchdog = window.setTimeout(() => {
     if (busy.value) {
       busy.value = false;
-      error.value = "登录超时：学习通没有在 90 秒内返回，请稍后重试";
+      error.value = "登录超时：学习通没有在 150 秒内返回（可能需要验证码），请重试";
     }
-  }, 90000);
+  }, 150000);
   try {
     const r = await api.login(username.value.trim(), password.value,
       admin.value ? "admin" : "user", deviceId());

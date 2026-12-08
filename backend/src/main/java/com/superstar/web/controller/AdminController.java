@@ -190,6 +190,12 @@ public class AdminController {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "该账号已被封禁，无法代开任务");
         }
 
+        // 代开前先确认这个用户的登录态还有效
+        if (!taskService.checkCookie(target)) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                    "该用户的登录已失效，请让他在用户端重新登录一次后再代开任务");
+        }
+
         ObjectNode cfg = (ObjectNode) configService.get(target.getCxUsername()).deepCopy();
         if (body.has("courseIds")) cfg.set("course_ids", body.get("courseIds"));
         for (String f : List.of("do_video", "do_document", "do_quiz", "do_homework")) {
@@ -234,6 +240,14 @@ public class AdminController {
         } catch (Exception ignored) {
         }
         return r;
+    }
+
+    /** 手动清理僵尸 Chrome。 */
+    @PostMapping("/chrome/sweep")
+    public Map<String, Object> sweep(HttpServletRequest req) {
+        admin(req);
+        taskService.sweepOrphanChrome();
+        return Map.of("ok", true);
     }
 
     @GetMapping("/settings")
