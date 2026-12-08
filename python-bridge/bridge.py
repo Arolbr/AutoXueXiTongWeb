@@ -79,7 +79,9 @@ def _attach_log_bridge() -> None:
                         _t.sleep(1.5)
                         player = FACE_PLAYER or LAST_ACTIVE or player
                         if player is not None:
-                            shot = player.screenshot_page()
+                            shot = (player.face_screenshot()
+                                    if hasattr(player, "face_screenshot")
+                                    else player.screenshot_page())
                         if shot:
                             break
                 except Exception:
