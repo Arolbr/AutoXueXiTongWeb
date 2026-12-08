@@ -32,9 +32,21 @@ public class FaceController {
     }
 
     private Path dir() throws Exception {
-        Path d = Path.of("data", "face");
+        Path base = Path.of(System.getProperty("user.dir")).toAbsolutePath();
+        if (base.getFileName() != null && "backend".equalsIgnoreCase(base.getFileName().toString())) {
+            base = base.getParent();          // 在 backend/ 下启动时，数据放到项目根目录
+        }
+        Path d = base.resolve("data").resolve("face");
         Files.createDirectories(d);
         return d;
+    }
+
+    /** 上传太大时给一句人话，而不是 500 堆栈。 */
+    @org.springframework.web.bind.annotation.ExceptionHandler(
+            org.springframework.web.multipart.MaxUploadSizeExceededException.class)
+    public Map<String, Object> tooLarge(Exception e) {
+        return Map.of("ok", false,
+                "error", "文件太大（上限 80MB）。照片一般 1~5MB 就够，建议先压缩或直接传 .y4m");
     }
 
     @GetMapping("/status")
@@ -72,28 +84,31 @@ public class FaceController {
         String orig = file.getOriginalFilename() == null ? "upload" : file.getOriginalFilename();
         String lower = orig.toLowerCase();
 
-        Path target = d.resolve(name + ".y4m").toAbsolutePath();
-        if (lower.endsWith(".y4m")) {
-            file.transferTo(target.toFile());
-        } else {
-            // 图片/视频 -> 调 python 转码
-            Path tmp = d.resolve(name + "_src" + (lower.endsWith(".png") ? ".png" : ".jpg"));
-            file.transferTo(tmp.toFile());
-            Path script = Path.of(superstarHome, "tools", "make_face_y4m.py");
-            if (!Files.exists(script)) {
-                throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR,
-                        "缺少转换脚本: " + script);
-            }
-            Process p = new ProcessBuilder(python, "-X", "utf8", script.toString(),
-                    tmp.toString(), target.toString())
-                    .redirectErrorStream(true).start();
-            p.waitFor(180, java.util.concurrent.TimeUnit.SECONDS);
-            Files.deleteIfExists(tmp);
-            if (!Files.exists(target) || Files.size(target) < 1024) {
-                throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR, "转换失败");
-            }
-        }
+        // 统一入口：先落到临时文件，再交给 prep_face.py 生成 jpg + y4m 两份
+        Path tmp = d.resolve(name + "_src" + (lower.endsWith(".y4m") ? ".y4m"
+                : lower.endsWith(".png") ? ".png" : ".jpg")).toAbsolutePath();
+        file.transferTo(tmp.toFile());
 
+        Path base = d.resolve(name).toAbsolutePath();
+        Path target = Path.of(base + ".y4m");
+        Path jpg = Path.of(base + ".jpg");
+
+        Path script = Path.of(superstarHome, "tools", "prep_face.py");
+        if (!Files.exists(script)) {
+            Files.deleteIfExists(tmp);
+            throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR,
+                    "缺少转换脚本: " + script);
+        }
+        Process proc = new ProcessBuilder(python, "-X", "utf8", script.toString(),
+                tmp.toString(), base.toString())
+                .redirectErrorStream(true).start();
+        proc.waitFor(240, java.util.concurrent.TimeUnit.SECONDS);
+        Files.deleteIfExists(tmp);
+
+        if (!Files.exists(target) || !Files.exists(jpg)) {
+            throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR,
+                    "生成失败：需要同时产出 .jpg 和 .y4m");
+        }
         String rel = target.toString();
         u.setFaceY4m(rel);
         userMapper.updateById(u);

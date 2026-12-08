@@ -16,6 +16,27 @@ const cfgOpen = ref(false);
 const cfgUser = ref<any>(null);
 const cfgJson = ref("");
 const page = ref(1);
+
+// ---- 用户列表：搜索 + 分页 ----
+const userKeyword = ref("");
+const userPage = ref(1);
+const USER_PAGE = 10;
+
+const filteredUsers = computed(() => {
+  const k = userKeyword.value.trim().toLowerCase();
+  if (!k) return users.value;
+  return users.value.filter((u: any) =>
+    String(u.name || "").toLowerCase().includes(k) ||
+    String(u.account || "").toLowerCase().includes(k) ||
+    String(u.aiModel || "").toLowerCase().includes(k) ||
+    String(u.banFlags || "").toLowerCase().includes(k)
+  );
+});
+const userPageCount = computed(() => Math.max(1, Math.ceil(filteredUsers.value.length / USER_PAGE)));
+const pagedUsers = computed(() =>
+  filteredUsers.value.slice((userPage.value - 1) * USER_PAGE, userPage.value * USER_PAGE));
+
+function resetUserPage() { userPage.value = 1; }
 const detailId = ref<number | null>(null);
 
 // ---- 代学生开任务 ----
@@ -315,13 +336,19 @@ onBeforeUnmount(() => {
     </div>
 
     <h2>用户管理</h2>
+    <div class="row-form">
+      <input v-model="userKeyword" class="search" placeholder="搜索姓名 / 账号 / 模型 / 封禁板块"
+             @input="resetUserPage" />
+      <button v-if="userKeyword" @click="userKeyword = ''; resetUserPage()">清除</button>
+      <span class="hint">共 {{ filteredUsers.length }} 人</span>
+    </div>
     <table class="cards">
       <thead>
         <tr><th>ID</th><th>账号</th><th>昵称</th><th>管理员</th><th>运行中</th><th>配额</th>
           <th>封禁</th><th>板块</th><th>AI</th><th></th></tr>
       </thead>
       <tbody>
-        <tr v-for="u in users" :key="u.id">
+        <tr v-for="u in pagedUsers" :key="u.id">
           <td data-label="ID">#{{ u.id }}</td>
           <td data-label="账号" class="mono">{{ u.account }}</td>
           <td data-label="昵称">{{ u.name }}</td>
@@ -351,6 +378,14 @@ onBeforeUnmount(() => {
         </tr>
       </tbody>
     </table>
+    <div class="pager" v-if="userPageCount > 1">
+      <button :disabled="userPage <= 1" @click="userPage = 1">«</button>
+      <button :disabled="userPage <= 1" @click="userPage--">上一页</button>
+      <span class="pn">{{ userPage }} / {{ userPageCount }}</span>
+      <button :disabled="userPage >= userPageCount" @click="userPage++">下一页</button>
+      <button :disabled="userPage >= userPageCount" @click="userPage = userPageCount">»</button>
+    </div>
+
 
     <ProxyPanel />
 
@@ -427,6 +462,7 @@ onBeforeUnmount(() => {
 .dot.closed { background: #ef5b6b; }
 @keyframes blink { 0%,100% { opacity: 1 } 50% { opacity: .3 } }
 .q { width: 64px; }
+.search { flex: 1 1 240px; min-width: 0; }
 .proxycard { border: 1px solid var(--line); border-radius: 12px; padding: 14px; background: #11161f; margin-bottom: 8px; }
 .prov { min-width: 220px; }
 .modules { display: flex; gap: 8px; flex-wrap: wrap; margin: 10px 0; }

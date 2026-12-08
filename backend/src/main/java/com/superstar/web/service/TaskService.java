@@ -601,6 +601,15 @@ public class TaskService {
                 com.superstar.web.entity.AppUser fu = userMapperRef.selectById(task.getUserId());
                 if (fu != null && fu.getFaceY4m() != null && !fu.getFaceY4m().isBlank()) {
                     pb.environment().put("SUPERSTAR_FACE_Y4M", fu.getFaceY4m());
+                    try {   // 同目录的 <账号>.jpg 用作接口提交
+                        java.nio.file.Path p = java.nio.file.Path.of(fu.getFaceY4m());
+                        String base = p.getFileName().toString().replaceAll("\\.y4m$", ".jpg");
+                        java.nio.file.Path jpg = p.resolveSibling(base);
+                        if (java.nio.file.Files.exists(jpg)) {
+                            pb.environment().put("SUPERSTAR_FACE_JPG", jpg.toString());
+                        }
+                    } catch (Exception ignored) {
+                    }
                 }
             } catch (Exception ignored) {
             }
@@ -631,7 +640,15 @@ public class TaskService {
                 }
             }
             int code = proc.waitFor();
-            task.setStatus(code == 0 ? "DONE" : "FAILED");
+            // 状态可能已由 task 事件写成 FAILED/DONE；别用退出码覆盖
+            TaskEntity latest0 = taskMapper.selectById(taskId);
+            if (latest0 != null && ("DONE".equals(latest0.getStatus())
+                    || "FAILED".equals(latest0.getStatus())
+                    || "STOPPED".equals(latest0.getStatus()))) {
+                task.setStatus(latest0.getStatus());
+            } else {
+                task.setStatus(code == 0 ? "DONE" : "FAILED");
+            }
         } catch (Exception e) {
             log.warn("任务 {} 异常: {}", taskId, e.toString());
             task.setStatus("FAILED");

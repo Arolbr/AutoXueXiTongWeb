@@ -4,6 +4,10 @@ server:
     include-message: always      # 让 403/400 的 reason 出现在 JSON 里，前端能直接显示
 
 spring:
+  servlet:
+    multipart:
+      max-file-size: 80MB
+      max-request-size: 90MB
   datasource:
     url: jdbc:mysql://127.0.0.1:3306/superstar?useSSL=false&serverTimezone=Asia/Shanghai&allowPublicKeyRetrieval=true&characterEncoding=UTF-8
     driver-class-name: com.mysql.cj.jdbc.Driver
