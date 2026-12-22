@@ -12,9 +12,10 @@ import pkg from "../../package.json";
  */
 const REPO_URL = "https://github.com/Arolbr/AutoXueXiTongWeb";
 const version = String((pkg as any).version || "0.1.0");
+const versionTag = `v${version}`;
 const env = ((import.meta as any).env || {}) as Record<string, string | undefined>;
-const sourceUrl = env.VITE_SOURCE_URL || `${REPO_URL}/releases/tag/v${version}`;
-const licenseUrl = env.VITE_LICENSE_URL || `${REPO_URL}/blob/v${version}/LICENSE`;
+const sourceUrl = env.VITE_SOURCE_URL || `${REPO_URL}/releases/tag/${versionTag}`;
+const licenseUrl = env.VITE_LICENSE_URL || `${REPO_URL}/blob/${versionTag}/LICENSE`;
 </script>
 
 <template>
@@ -35,6 +36,7 @@ const licenseUrl = env.VITE_LICENSE_URL || `${REPO_URL}/blob/v${version}/LICENSE
         <div class="foot-legal-title">版权与免责声明</div>
         <div>Copyright © 2026 Arolbr</div>
         <p>本软件按现状提供，不提供任何明示或默示担保。</p>
+        <p>你可以在遵守 AGPL-3.0 许可证条款的前提下复制、修改和再分发本程序。</p>
       </div>
 
       <div class="foot-meta">v{{ version }} · AGPL-3.0</div>
