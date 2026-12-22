@@ -39,6 +39,7 @@ const licenseUrl = env.VITE_LICENSE_URL || `${REPO_URL}/blob/${versionTag}/LICEN
         <p>本软件按现状提供，不提供任何明示或默示担保。</p>
         <p>你可以在遵守 AGPL-3.0 许可证条款的前提下复制、修改和再分发本程序。</p>
       </div>
+      <div class="foot-sponsor">Hosting sponsored by Simafri (managed VPS)</div>
     </div>
   </footer>
 </template>
@@ -108,6 +109,13 @@ const licenseUrl = env.VITE_LICENSE_URL || `${REPO_URL}/blob/${versionTag}/LICEN
 }
 .foot-legal-title { color: #b9c8e6; }
 .foot-legal p { margin: 0; }
+.foot-sponsor {
+  text-align: center;
+  font-size: 11px;
+  letter-spacing: .2px;
+  color: var(--muted);
+  opacity: .82;
+}
 
 @media (max-width: 720px) {
   .site-footer { padding-bottom: calc(74px + env(safe-area-inset-bottom)); }

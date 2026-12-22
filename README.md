@@ -320,6 +320,12 @@ A：不能。本项目只支持 MySQL 8。
 
 ---
 
+## 托管赞助
+
+Hosting sponsored by Simafri (managed VPS)
+
+---
+
 ## License
 
 本项目采用 [GNU Affero General Public License v3.0（AGPL-3.0）](https://www.gnu.org/licenses/agpl-3.0.html) 开源协议。
