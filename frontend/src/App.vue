@@ -287,7 +287,10 @@ onBeforeUnmount(() => {
   <template v-else-if="adminMode">
     <header class="admin-head">
       <div class="logoBlock">
-        <div class="logo admin">SuperStar 管理后台</div>
+        <div class="brandRow">
+          <div class="logo admin">SuperStar 管理后台</div>
+          <span class="brandTag">开源 · 透明 · 持续维护</span>
+        </div>
         <QuoteBar v-if="!isMobile" compact />
       </div>
       <div class="me">
@@ -304,7 +307,10 @@ onBeforeUnmount(() => {
   <template v-else>
     <header>
       <div class="logoBlock">
-        <div class="logo">SuperStar</div>
+        <div class="brandRow">
+          <div class="logo">SuperStar</div>
+          <span class="brandTag">开源 · 透明 · 持续维护</span>
+        </div>
         <QuoteBar v-if="!isMobile" compact />
       </div>
       <nav>
@@ -389,6 +395,14 @@ header.admin-head { border-bottom-color: rgba(255,150,90,.28); }
   .mobileQuote :deep(.copy) { padding-right: 70px; }
 }
 .logoBlock { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.brandRow { display: flex; align-items: baseline; gap: 10px; min-width: 0; }
+.brandTag {
+  color: var(--muted);
+  font-size: 11px;
+  letter-spacing: .7px;
+  white-space: nowrap;
+  opacity: .88;
+}
 .logo {
   font-weight: 700; letter-spacing: 1px;
   background: linear-gradient(120deg, #7aa2ff, #b98cff);
@@ -412,6 +426,7 @@ main.wide { max-width: 1400px; }
     backdrop-filter: none;
   }
   .logo { font-size: 14px; letter-spacing: .3px; }
+  .brandTag { display: none; }
   header { padding: 8px 12px; }
   .me { font-size: 12px; gap: 8px; }
   .me span { max-width: 34vw; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

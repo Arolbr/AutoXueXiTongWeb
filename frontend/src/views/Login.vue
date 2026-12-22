@@ -158,6 +158,7 @@ onMounted(() => {
       <div class="head">
         <div class="logo" :class="{ admin }">{{ admin ? "SuperStar 管理后台" : "SuperStar" }}</div>
         <div class="sub">{{ admin ? "仅管理员可用" : "学习通自动化控制台" }}</div>
+        <div class="tagline">开源 · 透明 · 持续维护</div>
       </div>
 
       <div class="tabs">
@@ -215,6 +216,7 @@ onMounted(() => {
 }
 .logo.admin { background: linear-gradient(120deg, #ffb86b, #ff7a90); -webkit-background-clip: text; }
 .sub { color: var(--muted); font-size: 12px; margin-top: 6px; }
+.tagline { color: var(--muted); font-size: 11px; letter-spacing: 1px; opacity: .78; margin-top: 8px; }
 .tabs { display: flex; gap: 8px; margin-bottom: 18px; }
 .tabs button { flex: 1; font-size: 13px; }
 .field { display: grid; gap: 6px; margin-bottom: 14px; font-size: 13px; color: var(--muted); }
