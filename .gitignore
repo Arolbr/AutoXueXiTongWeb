@@ -1,4 +1,4 @@
-﻿node_modules/
+node_modules/
 target/
 dist/
 build/
@@ -22,3 +22,13 @@ ips.txt
 frontend/node_modules/
 frontend/.vite/
 .mvn/wrapper/maven-wrapper.jar
+
+# Python 缓存
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+
+# Python 虚拟环境
+venv/
+.venv/

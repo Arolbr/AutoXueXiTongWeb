@@ -8,6 +8,7 @@ import Admin from "./views/Admin.vue";
 import Login from "./views/Login.vue";
 import Wizard from "./views/Wizard.vue";
 import QuoteBar from "./components/QuoteBar.vue";
+import SiteFooter from "./components/SiteFooter.vue";
 import Advanced from "./views/Advanced.vue";
 
 type Tab = "wizard" | "tasks" | "advanced";
@@ -274,6 +275,8 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
+  <div class="app-shell">
+    <div class="app-body">
   <!-- 换背景：所有页面都能点，登录页也有 -->
   <button class="bg-btn" :title="bgTip" @click="refreshBg">🎨</button>
   <div v-if="bgToast" class="bg-toast">{{ bgToast }}</div>
@@ -327,9 +330,17 @@ onBeforeUnmount(() => {
       <Advanced v-else />
     </main>
   </template>
+    </div>
+    <SiteFooter />
+  </div>
 </template>
 
 <style scoped>
+.app-shell { min-height: 100vh; min-height: 100dvh; display: flex; flex-direction: column; }
+.app-body { flex: 1 1 auto; display: flex; flex-direction: column; min-width: 0; }
+/* 登录页原先自己撑满 100vh，会把页脚挤出首屏；放进 app-shell 后让内容区自适应高度 */
+.app-body :deep(.wrap) { min-height: auto !important; flex: 1 1 auto; }
+
 /* 换一张背景：固定在右下，手机端抬高避开底部导航 */
 .bg-btn {
   position: fixed; right: 14px; bottom: 88px; z-index: 45;

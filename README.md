@@ -2,9 +2,9 @@
 
 把「学习通自动刷课」做成一个 **网页端、多用户、可管理** 的服务：用户在自己浏览器里选课、选板块、看实时进度；管理员统一管理账号、配额、封禁和任务队列。
 
-#### 前核心代码仓库已停止更新, 地址: [Arolbr/AutoXueXiTong: 自动完成学习通的课程任务点（视频/文档/音频）、章节测验、作业](https://github.com/Arolbr/AutoXueXiTong) 后续的代码更新以及更新包等等均在该仓库更新发布
+> 原独立核心仓库 [Arolbr/AutoXueXiTong](https://github.com/Arolbr/AutoXueXiTong) 已停止维护并归档。**当前项目已整合全部核心代码，后续功能开发、问题修复及版本发布均以本仓库为唯一维护入口。**
 
-> 仅用于**个人学习效率工具**与**技术学习**。请遵守你所在学校/平台的规定，不要用于任何违规用途。
+本项目旨在提供课程学习过程管理与自动化辅助功能。使用者应自行遵守所在学校、平台服务条款及相关法律法规。
 
 ---
 
@@ -77,7 +77,7 @@ Chrome（每任务独立 profile，任务结束自动回收）
 | Python | 3.11+ | SuperStar 核心的运行环境 |
 | Chrome | 最新版 | 用于播放视频 |
 
-还需要一份 **SuperStar 核心**（本仓库只包含 Web 服务层）。默认路径在 `backend/src/main/resources/application.yml` 的 `superstar.home` / `superstar.python` / `superstar.bridge`，按你的实际路径改。
+本仓库已经包含完整的 Web 服务层及 Python 核心执行模块（`python-core/`），无需另外下载独立核心仓库。首次部署时按照环境配置说明安装相应依赖即可。`backend/src/main/resources/application.yml` 中的 `superstar.home` / `superstar.python` / `superstar.bridge` 默认指向仓库内的相对路径，也可按实际环境调整或通过环境变量覆盖。
 
 ---
 
@@ -111,9 +111,9 @@ spring:
     password: ${DB_PASSWORD:superstar}
 
 superstar:
-  home: R:/SuperStar                      # ← 你的 SuperStar 核心目录
-  python: R:/python/python.exe            # ← 你的 Python
-  bridge: R:/SuperStarWebService/python-bridge/bridge.py
+  home: ${SUPERSTAR_HOME:./python-core}             # Python 核心（已随本仓库提供）
+  python: ${SUPERSTAR_PYTHON:python}                # 你的 Python 解释器
+  bridge: ${SUPERSTAR_BRIDGE:./python-bridge/bridge.py}
   pool-size: 2                            # 全局同时运行任务数
   admin-account: ${SUPERSTAR_ADMIN:}      # ← 你的学习通手机号（唯一管理员）
 ```
@@ -260,6 +260,10 @@ SuperStarWebService/
 │       ├── ws.ts               WebSocket（一次性 ticket 鉴权）
 │       └── status.ts           状态中文与配色
 ├── python-bridge/bridge.py     与 Python 核心通讯的 JSONL 桥
+├── python-core/                已整合的 Python 核心执行模块（登录、播放、测验、作业等）
+├── packaging/                  便携版启动脚本与分卷解压脚本模板
+├── build-release.bat           一键构建并生成便携包/Release 分卷（Windows）
+├── build-release.ps1           一键构建打包脚本主逻辑
 ├── docs/
 │   ├── PROTOCOL.md             桥接协议
 │   ├── CHANGELOG.md            更新记录
