@@ -428,6 +428,11 @@ def main() -> int:
         if action == "captcha":
             _CAPTCHA_Q.put(str(cmd.get("value") or ""))
         elif action == "start":
+            # 安全试跑：dry=true 时核心只走链路不上报
+            if cmd.get("dry"):
+                os.environ["SUPERSTAR_DRY"] = "1"
+            else:
+                os.environ.pop("SUPERSTAR_DRY", None)
             if _WORKER is not None and _WORKER.is_alive():
                 emit(type="log", level="WARN", code="", msg="已有任务在跑，忽略 start")
                 continue

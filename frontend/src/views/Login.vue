@@ -15,6 +15,28 @@ const captcha = ref<{ image: string; attempt: number } | null>(null);
 const captchaInput = ref("");
 let loginId = "";
 let close: (() => void) | null = null;
+let pollTimer: number | undefined;
+
+/** WS 之外的兜底：每 2 秒查一次登录状态，覆盖"结果先到、WS 后连"或 WS 被代理断开的情况 */
+function startPoll() {
+  stopPoll();
+  pollTimer = window.setInterval(async () => {
+    if (!loginId || !busy.value) return;
+    try {
+      const st = await api.loginStatus(loginId, admin.value ? "admin" : "user", deviceId());
+      if (st && (st.ok || st.error)) {
+        stopPoll();
+        await onEvent({ type: "login", ok: !!st.ok, error: st.error });
+      }
+    } catch {
+      /* 还在跑，继续等 */
+    }
+  }, 2000);
+}
+
+function stopPoll() {
+  if (pollTimer) { window.clearInterval(pollTimer); pollTimer = undefined; }
+}
 
 function friendly(msg: string): string {
   let s = (msg || "").trim();
@@ -53,6 +75,7 @@ async function submit() {
       admin.value ? "admin" : "user", deviceId());
     loginId = r.loginId;
     close = connectLogin(loginId, onEvent);
+    startPoll();
   } catch (e: any) {
     error.value = friendly(e.message);
     busy.value = false;
@@ -72,6 +95,7 @@ async function onEvent(evt: any) {
     return;
   }
   if (evt.type === "login") {
+    stopPoll();
     if (!evt.ok) {
       error.value = friendly(evt.error || "");
       busy.value = false;

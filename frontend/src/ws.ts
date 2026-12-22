@@ -87,10 +87,11 @@ function openChannel(
 /** 用户端：目前只用来收 banned —— 管理员封号后立刻退回登录页。 */
 export function connectUser(
   token: string,
-  onBanned: () => void,
+  onEvent: (e: any) => void,
   onState?: (s: LiveState) => void
 ): () => void {
-  return openChannel("/ws/user", token, onBanned, onState);
+  // 注意：这条通道还会推 {"type":"change"}，不能把所有消息都当封禁
+  return openChannel("/ws/user", token, onEvent, onState);
 }
 
 export type WsState = "connecting" | "open" | "closed" | "denied";

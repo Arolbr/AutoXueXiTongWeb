@@ -66,6 +66,7 @@ public class AuthController {
             setDeviceKeyFrom(body.get("device"));
         String token = upsert(res, "admin".equals(body.get("mode")));
             ((ObjectNode) res).put("token", token);
+            loginService.remember(id, res);   // 先记结果，再关会话：前端重复查询不会 404
             loginService.close(id);
         }
         return res;

@@ -4,6 +4,10 @@ server:
     include-message: always      # 让 403/400 的 reason 出现在 JSON 里，前端能直接显示
 
 spring:
+  web:
+    resources:
+      cache:
+        period: 0          # 静态资源不缓存，升级后刷新即生效
   servlet:
     multipart:
       max-file-size: 80MB
@@ -29,9 +33,11 @@ mybatis-plus:
     map-underscore-to-camel-case: true
 
 superstar:
-  home: R:/SuperStar
-  python: R:/python/python.exe
-  bridge: R:/SuperStarWebService/python-bridge/bridge.py
+  # 全部改为相对路径（相对于程序启动目录），也支持环境变量覆盖：
+  #   SUPERSTAR_HOME / SUPERSTAR_PYTHON / SUPERSTAR_BRIDGE
+  home: ${SUPERSTAR_HOME:./python-core}
+  python: ${SUPERSTAR_PYTHON:python}
+  bridge: ${SUPERSTAR_BRIDGE:./python-bridge/bridge.py}
   pool-size: 2
   # 唯一管理员账号：填你自己的学习通手机号（或设环境变量 SUPERSTAR_ADMIN）
   admin-account: ${SUPERSTAR_ADMIN:}

@@ -13,10 +13,20 @@ import java.util.concurrent.ConcurrentHashMap;
 public class LoginSocket extends TextWebSocketHandler {
 
     private final Map<String, Set<WebSocketSession>> rooms = new ConcurrentHashMap<>();
+    /** 每个登录房间的最后一条消息：先出结果、后连 WS 时补发，避免前端永远转圈 */
+    private final Map<String, String> lastByRoom = new ConcurrentHashMap<>();
 
     @Override
     public void afterConnectionEstablished(WebSocketSession session) {
-        rooms.computeIfAbsent(id(session), k -> ConcurrentHashMap.newKeySet()).add(session);
+        String room = id(session);
+        rooms.computeIfAbsent(room, k -> ConcurrentHashMap.newKeySet()).add(session);
+        String last = lastByRoom.get(room);
+        if (last != null) {
+            try {
+                session.sendMessage(new TextMessage(last));
+            } catch (Exception ignored) {
+            }
+        }
     }
 
     @Override
@@ -26,6 +36,10 @@ public class LoginSocket extends TextWebSocketHandler {
     }
 
     public void broadcast(String loginId, String payload) {
+        // 先记下来：即使此刻还没人连，后来的连接也能拿到结果
+        if (payload != null && (payload.contains("\"ok\"") || payload.contains("\"captcha\""))) {
+            lastByRoom.put(loginId, payload);
+        }
         Set<WebSocketSession> set = rooms.get(loginId);
         if (set == null) return;
         for (WebSocketSession s : set) {
@@ -34,6 +48,11 @@ public class LoginSocket extends TextWebSocketHandler {
             } catch (Exception ignored) {
             }
         }
+    }
+
+    /** 登录结束（出结果）后清掉缓存，避免内存堆积 */
+    public void forget(String loginId) {
+        lastByRoom.remove(loginId);
     }
 
     private String id(WebSocketSession session) {

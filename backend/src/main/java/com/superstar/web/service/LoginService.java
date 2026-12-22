@@ -28,7 +28,7 @@ public class LoginService {
     private String python;
     @Value("${superstar.bridge}")
     private String bridge;
-    @Value("${superstar.home:R:/SuperStar}")
+    @Value("${superstar.home:./python-core}")
     private String home;
 
     public LoginService(LoginSocket socket) {
@@ -41,6 +41,8 @@ public class LoginService {
         public volatile JsonNode result;
         /** 结束时间（毫秒）。>0 表示这次登录已经出结果，可以被清理器回收。 */
         public volatile long finishedAt;
+        /** 最后一行原始输出（非 JSON 或异常时用于定位） */
+        public volatile String lastRaw;
     }
 
     private final java.util.concurrent.ScheduledExecutorService cleaner =
@@ -75,8 +77,18 @@ public class LoginService {
 
     public String start(String username, String password) throws Exception {
         String id = UUID.randomUUID().toString().replace("-", "");
-        ProcessBuilder pb = new ProcessBuilder(python, "-X", "utf8", bridge);
-        pb.environment().put("SUPERSTAR_HOME", home);
+        // 相对路径一律按程序运行目录解析，并把子进程 stderr 并入 stdout，失败时能看见原因
+        java.io.File base = new java.io.File(System.getProperty("user.dir"));
+        java.io.File bridgeFile = new java.io.File(bridge);
+        if (!bridgeFile.isAbsolute()) bridgeFile = new java.io.File(base, bridge);
+        java.io.File homeDir = new java.io.File(home);
+        if (!homeDir.isAbsolute()) homeDir = new java.io.File(base, home);
+
+        ProcessBuilder pb = new ProcessBuilder(python, "-X", "utf8", bridgeFile.getAbsolutePath());
+        pb.directory(base);
+        pb.redirectErrorStream(true);
+        pb.environment().put("SUPERSTAR_HOME", homeDir.getAbsolutePath());
+        pb.environment().put("PYTHONIOENCODING", "utf-8");
         Process p = pb.start();
         Session s = new Session();
         s.proc = p;
@@ -101,6 +113,7 @@ public class LoginService {
                 try {
                     node = json.readTree(line);
                 } catch (Exception e) {
+                    s.lastRaw = line;          // 保留最后一行原文，便于排查
                     continue;
                 }
                 String type = node.path("type").asText("");
@@ -116,7 +129,9 @@ public class LoginService {
         } finally {
             if (s.result == null) {
                 ObjectNode err = json.createObjectNode();
-                err.put("ok", false).put("error", "登录进程异常退出");
+                err.put("ok", false).put("error", "登录进程异常退出"
+                        + (s.lastRaw == null || s.lastRaw.isBlank()
+                           ? "（无输出）" : "：" + s.lastRaw.substring(0, Math.min(300, s.lastRaw.length()))));
                 s.result = err;
                 socket.broadcast(id, err.toString());
             }
@@ -138,14 +153,35 @@ public class LoginService {
         }
     }
 
+    /** 登录成功后的结果缓存：会话被 close 后，前端再查一次也能拿到（避免"会话不存在"） */
+    private final Map<String, JsonNode> finalResults = new ConcurrentHashMap<>();
+    private final Map<String, Long> finalAt = new ConcurrentHashMap<>();
+
+    /** 记录最终结果（含 token），供后续 status 重放，10 分钟后过期 */
+    public void remember(String id, JsonNode result) {
+        finalResults.put(id, result);
+        finalAt.put(id, System.currentTimeMillis());
+    }
+
     public JsonNode status(String id) {
         Session s = sessions.get(id);
-        if (s == null) return json.createObjectNode().put("ok", false).put("error", "会话不存在");
+        if (s == null) {
+            JsonNode cached = finalResults.get(id);
+            Long at = finalAt.get(id);
+            if (cached != null && at != null && System.currentTimeMillis() - at < 600_000) {
+                return cached;
+            }
+            return json.createObjectNode().put("ok", false).put("error", "会话不存在");
+        }
         if (s.result != null) return s.result;
         return json.createObjectNode().put("ok", false).put("pending", true);
     }
 
     public void close(String id) {
+        if (sessions.containsKey(id)) {   // 仅移除活会话，结果缓存保留
+            finalResults.remove(id);
+            finalAt.remove(id);
+        }
         Session s = sessions.remove(id);
         if (s != null) {
             try { s.proc.destroyForcibly(); } catch (Exception ignored) {}

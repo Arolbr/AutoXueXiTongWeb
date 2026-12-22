@@ -1,0 +1,60 @@
+
+# Chrome 浏览器用户数据
+data/chrome-profile/
+data/chrome-profile-*/
+
+# Python 缓存
+__pycache__/
+*.py[cod]
+
+# 虚拟环境
+venv/
+.venv/
+
+# 日志
+*.log
+logs/
+
+# 临时文件
+temp/
+tmp/
+
+# 敏感配置
+config.ini
+.env
+.env.*
+
+# 系统文件
+.DS_Store
+Thumbs.db
+
+# APK 安装包及 Frida 二进制文件
+data/apk/*.apk
+data/apk/frida-server
+
+# ---------------------------------------------------------------- 本地数据 ----
+# 下面这些全是「跑一次就生成」的个人数据，不应该进版本库：
+# 登录态、人脸照、答题草稿、页面 dump、题库、报告。
+# 已经进过库的（cookies.json / face.jpg / drafts / dump）要另外执行
+#   git rm -r --cached <path>
+# 才会从索引里退出；历史里的旧版本仍需要换密码/换 cookie 才能算干净。
+data/cookies.json
+data/face.jpg
+data/answers.sqlite3
+data/answers.sqlite3.bak-*
+data/answers.sqlite3-shm
+data/answers.sqlite3-wal
+data/report.json
+data/captcha/
+data/captcha*.png
+data/quiz_drafts/
+data/homework_drafts/
+data/dump/
+data/_chk_*.js
+data/_dbg.js
+
+# data/dump 里混着从上游项目拷来的参考实现，这几个要留在库里
+!data/dump/upstream_*.py
+
+# 不想进库的奇奇怪怪的脚本文件
+download.bat

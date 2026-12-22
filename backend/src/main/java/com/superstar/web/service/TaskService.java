@@ -52,7 +52,7 @@ public class TaskService {
     private String bridge;
     @Value("${superstar.pool-size:2}")
     private volatile int poolSize;
-    @Value("${superstar.home:R:/SuperStar}")
+    @Value("${superstar.home:./python-core}")
     private String superstarHome;
 
     private final TaskMapper taskMapper;
@@ -129,10 +129,10 @@ public class TaskService {
                 ini = ini.replace("[storage]", "[storage]\ncookie_file = " + p0);
             }
 
-            ProcessBuilder pb = new ProcessBuilder(python, "-X", "utf8", bridge);
-            pb.directory(new File("."));
+            ProcessBuilder pb = bridgeProcess();
             pb.redirectErrorStream(true);
-            pb.environment().put("SUPERSTAR_HOME", superstarHome);
+            pb.environment().put("SUPERSTAR_HOME",
+                    java.nio.file.Path.of(superstarHome).toAbsolutePath().toString());
             Process proc = pb.start();
             var w = new BufferedWriter(new java.io.OutputStreamWriter(
                     proc.getOutputStream(), java.nio.charset.StandardCharsets.UTF_8));
@@ -196,10 +196,10 @@ public class TaskService {
                 ini = ini.replace("[storage]", "[storage]\ncookie_file = " + progressCookiePath);
             }
 
-            ProcessBuilder pb = new ProcessBuilder(python, "-X", "utf8", bridge);
-            pb.directory(new File("."));
+            ProcessBuilder pb = bridgeProcess();
             pb.redirectErrorStream(true);
-            pb.environment().put("SUPERSTAR_HOME", superstarHome);
+            pb.environment().put("SUPERSTAR_HOME",
+                    java.nio.file.Path.of(superstarHome).toAbsolutePath().toString());
             Process proc = pb.start();
             // 注意：不能关 stdin！关了 bridge 主循环就结束，daemon 线程会被杀掉，
             // 进度事件还没发出来进程就退出了。
@@ -248,6 +248,15 @@ public class TaskService {
             String ps = "Get-CimInstance Win32_Process -Filter \"Name='chrome.exe'\" "
                     + "| Where-Object { $_.CommandLine -like '*chrome-profile*' } "
                     + "| ForEach-Object { \"$($_.ProcessId)|$($_.CommandLine)\" }";
+            if (!isWindows()) {
+                // Linux/macOS：按命令行片段杀掉我们自己的 Chrome
+                try {
+                    new ProcessBuilder("pkill", "-f", "chrome-profile")
+                            .start().waitFor(10, java.util.concurrent.TimeUnit.SECONDS);
+                } catch (Exception ignored) {
+                }
+                return;
+            }
             Process p = new ProcessBuilder("powershell", "-NoProfile", "-Command", ps)
                     .redirectErrorStream(true).start();
             try (var r = new BufferedReader(new java.io.InputStreamReader(
@@ -265,9 +274,7 @@ public class TaskService {
                     boolean alive = ownerTask != null && running.containsKey(ownerTask);
                     if (!alive) {
                         try {
-                            new ProcessBuilder("taskkill", "/PID", pidStr, "/T", "/F")
-                                    .redirectErrorStream(true).start().waitFor(10,
-                                            java.util.concurrent.TimeUnit.SECONDS);
+                            killProcess(pidStr);
                             killed++;
                         } catch (Exception ignored) {
                         }
@@ -280,6 +287,39 @@ public class TaskService {
         }
     }
 
+    private static void killProcess(String pid) {
+        try {
+            if (isWindows()) {
+                new ProcessBuilder("taskkill", "/PID", pid, "/T", "/F")
+                        .start().waitFor(10, java.util.concurrent.TimeUnit.SECONDS);
+            } else {
+                new ProcessBuilder("kill", "-9", pid)
+                        .start().waitFor(10, java.util.concurrent.TimeUnit.SECONDS);
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    /** 统一的子进程构造：相对路径按 user.dir 解析，stderr 并入 stdout。 */
+    private ProcessBuilder bridgeProcess() {
+        java.io.File base = new java.io.File(System.getProperty("user.dir"));
+        java.io.File bridgeFile = new java.io.File(bridge);
+        if (!bridgeFile.isAbsolute()) bridgeFile = new java.io.File(base, bridge);
+        java.io.File homeDir = new java.io.File(superstarHome);
+        if (!homeDir.isAbsolute()) homeDir = new java.io.File(base, superstarHome);
+
+        ProcessBuilder pb = new ProcessBuilder(python, "-X", "utf8", bridgeFile.getAbsolutePath());
+        pb.directory(base);
+        pb.redirectErrorStream(true);
+        pb.environment().put("SUPERSTAR_HOME", homeDir.getAbsolutePath());
+        pb.environment().put("PYTHONIOENCODING", "utf-8");
+        return pb;
+    }
+
+    private static boolean isWindows() {
+        return System.getProperty("os.name", "").toLowerCase().contains("win");
+    }
+
     /** 杀掉命令行里带某段 profile 标识的 chrome（只动我们自己的，不碰用户浏览器）。 */
     public int killChromeByProfile(String marker) {
         if (marker == null || marker.isBlank()) return 0;
@@ -287,6 +327,15 @@ public class TaskService {
                 + "| Where-Object { $_.CommandLine -like '*" + marker + "*' } "
                 + "| ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }";
         try {
+            if (!isWindows()) {
+                try {
+                    new ProcessBuilder("pkill", "-f", marker)
+                            .start().waitFor(10, java.util.concurrent.TimeUnit.SECONDS);
+                    return 1;
+                } catch (Exception e) {
+                    return 0;
+                }
+            }
             Process p = new ProcessBuilder("powershell", "-NoProfile", "-Command", ps)
                     .redirectErrorStream(true).start();
             p.waitFor(20, java.util.concurrent.TimeUnit.SECONDS);
@@ -685,9 +734,9 @@ public class TaskService {
                 }
             } catch (Exception ignored) {
             }
-            ProcessBuilder pb = new ProcessBuilder(python, "-X", "utf8", bridge);
-            pb.directory(new File("."));
-            pb.environment().put("SUPERSTAR_HOME", superstarHome);
+            ProcessBuilder pb = bridgeProcess();
+            pb.environment().put("SUPERSTAR_HOME",
+                    java.nio.file.Path.of(superstarHome).toAbsolutePath().toString());
             String profileTag = "chrome-profile-" + taskId + "-" + System.currentTimeMillis();
             pb.environment().put("SUPERSTAR_PROFILE", profileTag);
             // 人脸：该用户自己的 y4m，没有就不设（走人工）
@@ -854,7 +903,7 @@ public class TaskService {
     private void killTree(Process p) {
         try {
             if (System.getProperty("os.name").toLowerCase().contains("win")) {
-                new ProcessBuilder("taskkill", "/PID", String.valueOf(p.pid()), "/T", "/F").start().waitFor();
+                killProcess(String.valueOf(p.pid()));
             } else {
                 p.descendants().forEach(ProcessHandle::destroyForcibly);
                 p.destroyForcibly();

@@ -21,10 +21,10 @@ public class FaceController {
 
     private final AppUserMapper userMapper;
 
-    @Value("${superstar.home:R:/SuperStar}")
+    @Value("${superstar.home:./python-core}")
     private String superstarHome;
 
-    @Value("${superstar.python:R:/python/python.exe}")
+    @Value("${superstar.python:python}")
     private String python;
 
     public FaceController(AppUserMapper userMapper) {

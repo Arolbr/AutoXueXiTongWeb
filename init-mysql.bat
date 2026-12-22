@@ -2,7 +2,7 @@
 chcp 65001 >nul
 setlocal
 
-set MYSQL_BIN=C:\Program Files\MySQL\MySQL Server 8.0\bin\mysql.exe
+set MYSQL_BIN=mysql
 set MYSQL_PWD=
 if not exist "%MYSQL_BIN%" (
   echo 找不到 mysql.exe，请把 MYSQL_BIN 改成你的安装路径

@@ -27,7 +27,7 @@ public class CourseService {
     private String python;
     @Value("${superstar.bridge}")
     private String bridge;
-    @Value("${superstar.home:R:/SuperStar}")
+    @Value("${superstar.home:./python-core}")
     private String home;
 
     /** 诊断用：把 bridge 的原始输出行返回给前端/curl。 */

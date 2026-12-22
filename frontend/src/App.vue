@@ -183,7 +183,15 @@ function startUserSocket() {
   if (adminMode.value) return;
   const tk = token();
   if (!tk) return;
-  closeUser = connectUser(tk, () => forceLogout("该账号已被管理员封禁，请联系管理员"));
+  closeUser = connectUser(tk, (evt: any) => {
+    const kind = typeof evt === "string" ? evt : (evt && evt.type) || "";
+    if (kind === "banned") {
+      forceLogout("该账号已被管理员封禁，请联系管理员");
+    } else if (kind === "change") {
+      // 服务端提示"你的数据变了"（任务/配额等），只刷新，不当封禁
+      try { window.dispatchEvent(new CustomEvent("ss-change", { detail: evt })); } catch { /* ignore */ }
+    }
+  });
 }
 
 function forceLogout(reason: string) {
