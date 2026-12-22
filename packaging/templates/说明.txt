@@ -1,0 +1,43 @@
+﻿SuperStar Web（可移植版）
+========================
+
+双击「启动服务.bat」即可，脚本会自动：
+  1) 检测 Java / Python / Python 依赖 / MySQL / Chrome / Redis
+  2) 缺什么用 winget 自动装（Java 21、Python 3.13、MySQL 8）
+  3) 检查数据库 superstar，不存在就按 schema-mysql.sql 建
+  4) 自动挑一个没被占用的端口（从 7080 起，避开 Hyper-V 保留段）
+  5) 打印前端地址、后端接口、服务端口、局域网访问地址
+  6) 启动服务
+
+首次运行可能提示输入 MySQL root 密码（只用于检查/建库）。
+也可先设置环境变量 MYSQL_PWD 跳过提问。
+
+命令行参数
+  powershell -ExecutionPolicy Bypass -File bootstrap.ps1 -CheckOnly   # 只检测不启动
+
+可覆盖的环境变量
+  SUPERSTAR_HOME     核心目录（默认 .\python-core）
+  SUPERSTAR_PYTHON   python 可执行文件
+  SUPERSTAR_BRIDGE   桥接脚本（默认 .\python-bridge\bridge.py）
+  DB_USER / DB_PASSWORD / SUPERSTAR_ADMIN / REDIS_HOST / PORT
+
+Linux
+  chmod +x start.sh && ./start.sh
+  （Linux 需自行 apt 安装：openjdk-21-jre mysql-server python3 chromium fonts-noto-cjk）
+
+目录
+  superstar-web-0.1.0.jar   后端（前端已内嵌）
+  python-core\              刷课核心（本包专用）
+  python-bridge\            桥接脚本
+  bootstrap.ps1             启动与自检脚本
+  schema-mysql.sql          建表脚本
+  data\  logs\              运行时数据
+
+
+公网访问（可选）
+  安装 ngrok 并配置 authtoken：
+      winget install ngrok.ngrok
+      ngrok config add-authtoken <你的TOKEN>
+  启动脚本检测到 ngrok 会自动执行 ngrok http <端口>，
+  并把公网地址打印出来（https://xxxx.ngrok-free.app/）。
+  没装 ngrok 就只提供本机/局域网访问，不影响使用。
