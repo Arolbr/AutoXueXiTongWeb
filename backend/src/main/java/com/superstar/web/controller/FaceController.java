@@ -27,6 +27,10 @@ public class FaceController {
     @Value("${superstar.python:python}")
     private String python;
 
+    /** 人脸自动核验暂停开关（默认 false）：上传入口暂时关闭，旧文件也不会被任务启用 */
+    @Value("${superstar.face-auto-enabled:false}")
+    private boolean faceAutoEnabled;
+
     public FaceController(AppUserMapper userMapper) {
         this.userMapper = userMapper;
     }
@@ -76,6 +80,10 @@ public class FaceController {
 
     /** 供管理端复用：把文件存成 <账号>.y4m 并写库。 */
     public Map<String, Object> save(AppUser u, MultipartFile file) throws Exception {
+        if (!faceAutoEnabled) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN,
+                    "因为部分原因, 人脸自动核验功能暂停使用, 需要人脸核验的课程请自行处理");
+        }
         if (file == null || file.isEmpty()) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "文件为空");
         }

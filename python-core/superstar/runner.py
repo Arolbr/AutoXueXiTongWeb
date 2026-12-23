@@ -17,7 +17,7 @@ from .config import Config
 from .course import select_courses
 from .api import CaptchaBlocked  # 风控要停整轮
 from .http import ChaoxingSession, RedirectionToLogin
-from .logger import console, get
+from .logger import console, get, log_channel
 from .login import ensure_login
 from .tasks import ChapterResult, close_player, run_chapter
 
@@ -306,6 +306,7 @@ class Runner:
         return run_chapter(self.api, self.ai, self.cfg, course, chapter)
 
     # ------------------------------------------------------------------ 作业 ----
+    @log_channel("hw")
     def run_homeworks(self, course: Course, rep: CourseReport) -> None:
         from .tasks import get_player
 

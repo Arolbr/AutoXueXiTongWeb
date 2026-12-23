@@ -17,7 +17,7 @@ from lxml import html as lxml_html
 from .ai import AIAnswerer, Answer, Question
 from .api import ChaoxingAPI, Chapter, Course
 from .config import Config
-from .logger import get
+from .logger import get, log_channel
 
 log = get("quiz")
 
@@ -545,6 +545,7 @@ def build_submit_payload(answers: list[Answer]) -> dict[str, Any]:
     }
 
 
+@log_channel("quiz")
 def run_quiz(
     api: ChaoxingAPI,
     answerer: AIAnswerer,
@@ -668,6 +669,7 @@ def _extract_items_retry(player: Any, JS_WORK_PICK: str, deadline: float = 45.0)
     return best
 
 
+@log_channel("quiz")
 def run_quiz_browser(
     player: Any,
     api: ChaoxingAPI,

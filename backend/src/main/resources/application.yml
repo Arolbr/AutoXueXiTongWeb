@@ -41,11 +41,14 @@ superstar:
   pool-size: 2
   # 唯一管理员账号：填你自己的学习通手机号（或设环境变量 SUPERSTAR_ADMIN）
   admin-account: ${SUPERSTAR_ADMIN:}
+  # 人脸自动核验已暂停：false 时用户高级页入口禁用，任务不会注入人脸视频/照片。
+  # 如以后需要恢复，设为 true（并同时恢复前端入口）。
+  face-auto-enabled: ${SUPERSTAR_FACE_AUTO_ENABLED:false}
   auto-retry-face: 2             # 人脸/扫码失败最多自动重试几次
   auto-retry-delay-seconds: 20   # 重试前等多久
   # [ai] api_key 落库加密用的密钥（Base64 的 32 字节，可用 openssl rand -base64 32 生成）。
-  # 留空 = 自动生成并保存在 backend/data/secret.key。
-  # 换密钥会让库里已存的 Key 解不开（按"未配置"处理，用户重填一次即可）。
+  # 留空 = 加密主密钥自动生成并保存在数据库 sys_secret（清理 data 不影响已保存的 AI Key）。
+  # 如需外部统一管理，可填 Base64 编码的 32 字节密钥；设置后请保持稳定，否则旧密文解不开（用户需重填一次）。
   secret-key: ""
 
 logging:

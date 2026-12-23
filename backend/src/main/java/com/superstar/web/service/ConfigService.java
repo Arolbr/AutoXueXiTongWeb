@@ -57,9 +57,14 @@ public class ConfigService {
         if (ai instanceof ObjectNode aiObj) {
             String stored = aiObj.path("api_key").asText("");
             if (!stored.isEmpty()) {
-                aiObj.put("api_key", cipher.decrypt(stored));
-                if (!SecretCipher.isEncrypted(stored)) {
-                    upgradeToEncrypted(c, cfg);      // 历史明文：读到就顺手升级
+                String plain = cipher.decrypt(stored);
+                aiObj.put("api_key", plain);
+                boolean legacyPlain = !SecretCipher.isEncrypted(stored);
+                boolean needsReencrypt = legacyPlain
+                        || (!plain.isEmpty() && !cipher.decryptsWithPrimary(stored));
+                if (!plain.isEmpty() && needsReencrypt) {
+                    // 历史明文，或密文来自旧版 data/secret.key：读到就顺手用当前数据库主密钥重写
+                    upgradeToEncrypted(c, cfg);
                 }
             }
         }
@@ -174,9 +179,9 @@ public class ConfigService {
             stored.setContent(copy.toString());
             stored.setUpdatedAt(LocalDateTime.now());
             mapper.updateById(stored);
-            log.info("配置 {} 的 api_key 已升级为密文存储", stored.getScope());
+            log.info("配置 {} 的 api_key 已用当前数据库主密钥重新加密保存", stored.getScope());
         } catch (Exception e) {
-            log.warn("api_key 加密升级失败（保持明文，下次读取再试）: {}", e.toString());
+            log.warn("api_key 加密升级失败（保留原值，下次读取再试）: {}", e.toString());
         }
     }
 

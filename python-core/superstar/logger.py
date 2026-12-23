@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import contextvars
+import functools
 import logging
 import sys
 from datetime import datetime
@@ -13,6 +14,70 @@ from rich.logging import RichHandler
 
 _console = Console(stderr=False, soft_wrap=True)
 _task_id: contextvars.ContextVar[str] = contextvars.ContextVar("task_id", default="-")
+_channel: contextvars.ContextVar[str] = contextvars.ContextVar("log_channel", default="system")
+
+_CHANNEL_ALIASES = {
+    "system": "system",
+    "video": "video",
+    "doc": "doc",
+    "document": "doc",
+    "audio": "doc",
+    "book": "doc",
+    "quiz": "quiz",
+    "exam": "quiz",
+    "hw": "hw",
+    "homework": "hw",
+}
+
+
+def normalize_channel(channel: object) -> str:
+    raw = str(channel or "system").strip().lower()
+    return _CHANNEL_ALIASES.get(raw, "system")
+
+
+def current_channel() -> str:
+    return normalize_channel(_channel.get())
+
+
+def set_channel(channel: str):
+    """设置当前线程/上下文的日志板块，返回 token 供 reset_channel 恢复。"""
+    return _channel.set(normalize_channel(channel))
+
+
+def reset_channel(token) -> None:
+    try:
+        _channel.reset(token)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+class log_scope:  # noqa: N801 - 兼作上下文管理器，用法 with log_scope("quiz"):
+    def __init__(self, channel: str):
+        self.channel = normalize_channel(channel)
+        self._token = None
+
+    def __enter__(self):
+        self._token = _channel.set(self.channel)
+        return self
+
+    def __exit__(self, *exc):  # noqa: ANN002
+        if self._token is not None:
+            reset_channel(self._token)
+        return False
+
+
+def log_channel(channel: str):
+    """给函数（泳道/任务入口）整体打上日志板块标记，线程内所有下游日志自动归类。"""
+    def deco(fn):
+        @functools.wraps(fn)
+        def wrapper(*args, **kwargs):
+            token = set_channel(channel)
+            try:
+                return fn(*args, **kwargs)
+            finally:
+                reset_channel(token)
+        return wrapper
+    return deco
 
 
 def set_task_id(tid: str) -> None:
@@ -26,6 +91,7 @@ class _TaskFilter(logging.Filter):
     def filter(self, record: logging.LogRecord) -> bool:  # noqa: D102
         tid = _task_id.get()
         record.task = f"[{tid}] " if tid and tid != "-" else ""
+        record.channel = current_channel()
         code = getattr(record, "code", "") or ""
         record.code = f" ({code})" if code else ""
         return True
@@ -75,7 +141,10 @@ def setup(log_dir: Path, level: str = "INFO", color: bool = True, keep_days: int
         encoding="utf-8",
     )
     fh.setFormatter(
-        logging.Formatter("%(asctime)s [%(levelname)s] %(name)s%(task)s: %(message)s", "%Y-%m-%d %H:%M:%S")
+        logging.Formatter(
+            "%(asctime)s [%(levelname)s] [%(channel)s] %(name)s%(task)s: %(message)s",
+            "%Y-%m-%d %H:%M:%S",
+        )
     )
 
     flt = _TaskFilter()

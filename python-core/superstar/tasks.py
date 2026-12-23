@@ -20,7 +20,7 @@ from .api import CaptchaBlocked, ChaoxingAPI, Chapter, Course, Job
 from .browser import VideoPlayer
 from .config import Config
 from .engine import Task, dispatch, handler_for, register
-from .logger import get
+from .logger import get, log_channel, reset_channel, set_channel
 
 log = get("task")
 
@@ -164,6 +164,7 @@ def _solve_captcha(api: ChaoxingAPI, referer: str, player: Any = None) -> bool:
     return False
 
 
+@log_channel("video")
 @register("video")
 def play_video(api: ChaoxingAPI, cfg: Config, course: Course, chapter: Chapter, job: Job,
                player: VideoPlayer | None = None, focus_lock: Any = None) -> TaskStat:
@@ -449,6 +450,7 @@ def play_video(api: ChaoxingAPI, cfg: Config, course: Course, chapter: Chapter, 
 
 
 # ====================================================================== 文档 ====
+@log_channel("doc")
 @register("book")
 def read_book(api: ChaoxingAPI, cfg: Config, course: Course, chapter: Chapter, job: Job) -> TaskStat:
     """图书任务点。
@@ -505,6 +507,7 @@ def read_book(api: ChaoxingAPI, cfg: Config, course: Course, chapter: Chapter, j
     return st
 
 
+@log_channel("doc")
 @register("document")
 def read_document(api: ChaoxingAPI, cfg: Config, course: Course, chapter: Chapter, job: Job,
                   player: VideoPlayer | None = None, focus_lock: Any = None) -> TaskStat:
@@ -538,6 +541,7 @@ def read_document(api: ChaoxingAPI, cfg: Config, course: Course, chapter: Chapte
 
 
 # ====================================================================== 音频 ====
+@log_channel("doc")
 @register("audio")
 def play_audio(api: ChaoxingAPI, cfg: Config, course: Course, chapter: Chapter, job: Job) -> TaskStat:
     st = TaskStat(kind="audio", title=job.title)
@@ -578,6 +582,30 @@ def play_audio(api: ChaoxingAPI, cfg: Config, course: Course, chapter: Chapter, 
 
 # ====================================================================== 分发 ====
 def handle_job(
+    api: ChaoxingAPI,
+    ai: AIAnswerer,
+    cfg: Config,
+    course: Course,
+    chapter: Chapter,
+    job: Job,
+) -> TaskStat:
+    """按任务点类型进入对应日志板块，异常/跳过类日志也跟随该板块。"""
+    channel = {
+        "video": "video",
+        "document": "doc",
+        "audio": "doc",
+        "book": "doc",
+        "quiz": "quiz",
+        "homework": "hw",
+    }.get(str(getattr(job, "kind", "") or "").lower(), "system")
+    token = set_channel(channel)
+    try:
+        return _handle_job_inner(api, ai, cfg, course, chapter, job)
+    finally:
+        reset_channel(token)
+
+
+def _handle_job_inner(
     api: ChaoxingAPI,
     ai: AIAnswerer,
     cfg: Config,

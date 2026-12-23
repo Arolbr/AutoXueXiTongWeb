@@ -15,7 +15,7 @@ from . import endpoints as ep
 from .ai import AIAnswerer
 from .api import ChaoxingAPI, Course
 from .config import Config
-from .logger import get
+from .logger import get, log_channel
 from .quiz import (
     QuizResult,
     answer_questions,
@@ -73,6 +73,7 @@ def course_entry_url(course: Course) -> str:
     )
 
 
+@log_channel("hw")
 def list_homeworks(player, cfg: Config, course: Course) -> list[HomeworkItem]:
     """从课程主页的「作业」区拿独立作业列表。"""
     try:
@@ -128,6 +129,7 @@ def homework_url(course: Course, item: HomeworkItem) -> str:
     )
 
 
+@log_channel("hw")
 def run_homework_browser(player, answerer: AIAnswerer, cfg: Config, course: Course, item: HomeworkItem,
                          reviewer: Any = None) -> QuizResult:
     """打开作业页 -> 提取题目 -> AI 作答 -> 存草稿。"""

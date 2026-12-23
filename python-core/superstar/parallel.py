@@ -36,7 +36,7 @@ from .control import CONTROL
 from .api import CaptchaBlocked, ChaoxingAPI, Chapter, Course
 from .browser import VideoPlayer
 from .config import Config
-from .logger import get
+from .logger import get, log_channel, log_scope
 from .tasks import (
     ChapterResult,
     TaskStat,
@@ -182,6 +182,7 @@ class LaneRunner:
         log.error("⛔ %s", msg)
 
     # ------------------------------------------------------------------ 作业 ----
+    @log_channel("hw")
     def _homework_lane(self) -> None:
         from . import homework as hw_mod
 
@@ -246,6 +247,7 @@ class LaneRunner:
             self.pool.activate_video()
 
     # ------------------------------------------------------------------ 视频 ----
+    @log_channel("video")
     def _video_worker(self, slot: int) -> None:
         """接口模式下的额外视频泳道：只做 HTTP 上报，不碰浏览器。"""
         while not self.stop.is_set():
@@ -282,6 +284,7 @@ class LaneRunner:
             self.api.s.human_sleep()
 
     # ------------------------------------------------------------------ 文档 ----
+    @log_channel("doc")
     def _doc_dispatcher(self) -> None:
         """只负责分派：从扫描器队列取到一条就丢给空闲的文档线程（不下载、不阅读）。"""
         while not self.stop.is_set():
@@ -296,6 +299,7 @@ class LaneRunner:
                 return
             self.q_doc_work.put(item)
 
+    @log_channel("doc")
     def _document_lane(self, slot: int = 1) -> None:
         while not self.stop.is_set():
             if CONTROL.is_denied("doc"):
@@ -348,6 +352,7 @@ class LaneRunner:
             self.api.s.human_sleep()
 
     # ------------------------------------------------------------------ 章测 ----
+    @log_channel("quiz")
     def _quiz_work(self, player, course, ch, quiz_jobs) -> None:
         """一条章节里的全部测验：mArg 给的 + 第二页卡片里的。"""
         from .quiz import run_quiz_browser
@@ -388,6 +393,7 @@ class LaneRunner:
                         saved=res.saved, blocked=res.blocked, score=res.score,
                     ))
 
+    @log_channel("quiz")
     def _quiz_lane(self) -> None:
         while not self.stop.is_set():
             if CONTROL.is_denied("quiz"):
@@ -594,41 +600,42 @@ class LaneRunner:
                     self.stop.set()
                     break
                 _, ch, job = item
-                try:
-                    from . import ui
+                with log_scope("video"):
+                    try:
+                        from . import ui
 
-                    ui.task_start("video", job.title)
-                    ui.set_pending("video", self.q_video.qsize() + 1)
-                except Exception:  # noqa: BLE001
-                    pass
-                try:
-                    if getattr(self, "api_mode_video", False):
-                        # 接口模式：不占浏览器、不抢前台，纯 HTTP 上报
-                        st = play_video(self.api, self.cfg, course, ch, job,
-                                        player=None, focus_lock=None)
-                    else:
-                        player = self.pool.tab("video")
-                        self.pool.video_busy.set()      # 播放期间独占前台
-                        try:
-                            player.activate()
-                            st = play_video(self.api, self.cfg, course, ch, job, player=player,
-                                            focus_lock=self.pool.focus)
-                        finally:
-                            self.pool.video_busy.clear()
-                except CaptchaBlocked as exc:
-                    self._block(f"视频任务点触发风控: {exc}")
-                    break
-                except Exception as exc:  # noqa: BLE001
-                    st = TaskStat(kind="video", title=job.title, note=f"异常: {exc}")
-                    log.warning("视频《%s》异常: %s", job.title[:24], exc)
-                self._record(ch, st)
-                try:
-                    from . import ui
+                        ui.task_start("video", job.title)
+                        ui.set_pending("video", self.q_video.qsize() + 1)
+                    except Exception:  # noqa: BLE001
+                        pass
+                    try:
+                        if getattr(self, "api_mode_video", False):
+                            # 接口模式：不占浏览器、不抢前台，纯 HTTP 上报
+                            st = play_video(self.api, self.cfg, course, ch, job,
+                                            player=None, focus_lock=None)
+                        else:
+                            player = self.pool.tab("video")
+                            self.pool.video_busy.set()      # 播放期间独占前台
+                            try:
+                                player.activate()
+                                st = play_video(self.api, self.cfg, course, ch, job, player=player,
+                                                focus_lock=self.pool.focus)
+                            finally:
+                                self.pool.video_busy.clear()
+                    except CaptchaBlocked as exc:
+                        self._block(f"视频任务点触发风控: {exc}")
+                        break
+                    except Exception as exc:  # noqa: BLE001
+                        st = TaskStat(kind="video", title=job.title, note=f"异常: {exc}")
+                        log.warning("视频《%s》异常: %s", job.title[:24], exc)
+                    self._record(ch, st)
+                    try:
+                        from . import ui
 
-                    ui.task_done("video", st.ok, st.note)
-                except Exception:  # noqa: BLE001
-                    pass
-                self.api.s.human_sleep()
+                        ui.task_done("video", st.ok, st.note)
+                    except Exception:  # noqa: BLE001
+                        pass
+                    self.api.s.human_sleep()
         except KeyboardInterrupt:
             # Ctrl+C：先停调度，让队列立刻收尾；工作线程是 daemon，最多等 3 秒就放弃
             self.stop.set()

@@ -27,6 +27,7 @@ import queue
 import sys
 import tempfile
 import threading
+import time
 from pathlib import Path
 
 SUPERSTAR_DIR = os.environ.get("SUPERSTAR_HOME", r"R:\SuperStar")
@@ -37,7 +38,7 @@ from superstar import version_label                     # noqa: E402
 from superstar import ui as ui_state                    # noqa: E402
 from superstar.captcha import set_prompt_hook           # noqa: E402
 from superstar.config import load                       # noqa: E402
-from superstar.logger import get, setup                 # noqa: E402
+from superstar.logger import current_channel, get, setup  # noqa: E402
 from superstar.runner import Runner                     # noqa: E402
 
 _OUT = sys.stdout
@@ -62,7 +63,14 @@ def _attach_log_bridge() -> None:
     def _emit(record: logging.LogRecord) -> None:
         try:
             msg = record.getMessage()
-            emit(type="log", level=record.levelname,
+            lvl = str(record.levelname or "INFO").upper()
+            if lvl == "WARNING":
+                lvl = "WARN"
+            elif lvl == "CRITICAL":
+                lvl = "FATAL"
+            emit(type="log", level=lvl,
+                 channel=getattr(record, "channel", "") or current_channel(),
+                 ts=int(getattr(record, "created", time.time()) * 1000),
                  code=getattr(record, "code", "") or "", msg=msg[:2000])
             # 人脸/扫码：学习通要求手机 App 完成，网页端改为弹二维码
             if ("扫码" in msg) or ("核验" in msg and "手机" in msg) or ("人脸" in msg and "手机" in msg):
@@ -497,7 +505,17 @@ def run_once(config_text: str) -> None:
     ini = tmp / "config.ini"
     ini.write_text(config_text, encoding="utf-8")
     cfg = load(ini)
+    # Java 每个任务注入的独立 profile 标识：即使 ini 里没写 profile_dir（或写了默认值），
+    # 本次任务实际使用的 profile 也必须是 ROOT/data/<tag>，这样才能按任务精确回收 Chrome。
+    _profile_tag = os.environ.get("SUPERSTAR_PROFILE", "").strip()
+    if _profile_tag.startswith("chrome-profile-"):
+        try:
+            cfg.video.profile_dir = cfg.storage.data_dir / _profile_tag
+        except Exception:  # noqa: BLE001
+            pass
     setup(cfg.storage.log_dir, cfg.storage.log_level, False, 7)   # color=False 防 ANSI 污染
+    # 日志级别遵循配置（默认 INFO）：正常业务只显示 INFO/WARN/ERROR 等；
+    # 只有配置 log_level=DEBUG 时才会把 DEBUG 调试日志送往 Web 面板（仍显示为白色）。
     # Web 模式：不要往 stdout 打人看的横幅/进度条，也不要重复输出日志
     #   · Rich Console 置 quiet → 横幅与任何 console().print 都不再出现
     #   · 移除 stdout 日志 Handler → 只保留文件日志 + 我们的 JSON 事件（否则同一条日志会出现两次）

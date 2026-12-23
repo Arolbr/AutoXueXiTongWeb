@@ -24,7 +24,7 @@ from concurrent.futures import Future
 from typing import Any
 
 from .ai import vote_key
-from .logger import get
+from .logger import current_channel, get, reset_channel, set_channel
 
 log = get("review")
 
@@ -58,7 +58,8 @@ class ReviewService:
     # ------------------------------------------------------------ 对外接口 ----
     def check_async(self, question: Any, first: Any) -> Future:
         fut: Future = Future()
-        self.q.put((question, first, fut))
+        # 记住调用方所在板块（章节测验/作业），复查线程里保持同样的日志板块
+        self.q.put((question, first, fut, current_channel()))
         return fut
 
     # ------------------------------------------------------------ 投票 ----
@@ -101,35 +102,39 @@ class ReviewService:
             item = self.q.get()
             if item is None:
                 return
-            question, first, fut = item
-            first_value = str(getattr(first, "value", "") or "")
+            question, first, fut, channel = item
+            token = set_channel(channel)
             try:
-                winner, votes, majority = self._vote(question, first_value)
-            except Exception as exc:  # noqa: BLE001
-                log.debug("复查失败（%s）: %s", getattr(question, "qid", ""), exc)
-                fut.set_result(None)
-                continue
+                first_value = str(getattr(first, "value", "") or "")
+                try:
+                    winner, votes, majority = self._vote(question, first_value)
+                except Exception as exc:  # noqa: BLE001
+                    log.debug("复查失败（%s）: %s", getattr(question, "qid", ""), exc)
+                    fut.set_result(None)
+                    continue
 
-            self.checked += 1
-            if not winner:
-                fut.set_result(None)
-                continue
-            if not majority:
-                self.disputed += 1
-                log.warning("复查 %s 问到 %d 轮仍无过半：%s → 取 %r",
-                            question.qid, len(votes), " / ".join(votes), winner)
+                self.checked += 1
+                if not winner:
+                    fut.set_result(None)
+                    continue
+                if not majority:
+                    self.disputed += 1
+                    log.warning("复查 %s 问到 %d 轮仍无过半：%s → 取 %r",
+                                question.qid, len(votes), " / ".join(votes), winner)
 
-            if winner != first_value:
-                self.changed += 1
-                log.info("复查改判 %s（%s）：%r -> %r  票型 %s",
-                         question.qid, question.qtype, first_value or "-", winner,
-                         " / ".join(votes))
-                rev = type(first)(
-                    question=question, value=winner,
-                    confidence=getattr(first, "confidence", 0.0),
-                    source="review", accepted=True,
-                )
-                fut.set_result(rev)
-            else:
-                log.debug("复查确认 %s：%r（%s）", question.qid, winner, " / ".join(votes))
-                fut.set_result(None)
+                if winner != first_value:
+                    self.changed += 1
+                    log.info("复查改判 %s（%s）：%r -> %r  票型 %s",
+                             question.qid, question.qtype, first_value or "-", winner,
+                             " / ".join(votes))
+                    rev = type(first)(
+                        question=question, value=winner,
+                        confidence=getattr(first, "confidence", 0.0),
+                        source="review", accepted=True,
+                    )
+                    fut.set_result(rev)
+                else:
+                    log.debug("复查确认 %s：%r（%s）", question.qid, winner, " / ".join(votes))
+                    fut.set_result(None)
+            finally:
+                reset_channel(token)

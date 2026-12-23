@@ -9,41 +9,6 @@ const values = ref<Record<string, any>>({});
 const msg = ref("");
 const busy = ref(false);
 
-// ---- 人脸视频 ----
-const face = ref<{ configured: boolean; path: string }>({ configured: false, path: "" });
-const faceMsg = ref("");
-const faceBusy = ref(false);
-
-async function loadFace() {
-  try { face.value = await api.faceStatus(); } catch { /* 忽略 */ }
-}
-
-async function onFacePick(e: Event) {
-  const inp = e.target as HTMLInputElement;
-  const f = inp.files?.[0];
-  inp.value = "";
-  if (!f) return;
-  faceBusy.value = true;
-  faceMsg.value = "上传并转码中（照片约需 5~10 秒）…";
-  try {
-    const r = await api.faceUpload(f);
-    faceMsg.value = `已配置：${r.sizeMB} MB`;
-    await loadFace();
-  } catch (err: any) {
-    faceMsg.value = err.message;
-  } finally {
-    faceBusy.value = false;
-  }
-}
-
-async function clearFace() {
-  if (!confirm("删除已配置的人脸视频？")) return;
-  faceBusy.value = true;
-  try { await api.faceClear(); faceMsg.value = "已删除"; await loadFace(); }
-  catch (err: any) { faceMsg.value = err.message; }
-  finally { faceBusy.value = false; }
-}
-
 async function load() {
   busy.value = true;
   try {
@@ -84,29 +49,25 @@ function groups() {
   return g;
 }
 
-onMounted(async () => { await load(); await loadFace(); });
+onMounted(async () => { await load(); });
 </script>
 
 <template>
   <section class="adv">
     <h2>人脸核验（自动通过）</h2>
-    <div class="card">
-      <h3>人脸视频</h3>
-      <div class="facrow">
-        <span class="pill" :class="face.configured ? 'on' : 'off'">
-          {{ face.configured ? "已配置" : "未配置（走人工）" }}
-        </span>
-        <label class="upload">
-          选择照片 / 视频 / .y4m
-          <input type="file" accept="image/*,video/*,.y4m" @change="onFacePick" :disabled="faceBusy" />
-        </label>
-        <button v-if="face.configured" class="danger" @click="clearFace" :disabled="faceBusy">删除</button>
+    <div class="card face-paused" aria-disabled="true">
+      <div class="face-head">
+        <h3>人脸视频</h3>
+        <span class="pill off">已暂停</span>
       </div>
-      <p class="help">
-        上传一张本人正脸照即可（自动转成 Chrome 假摄像头用的 Y4M）。文件只存在你自己账号下，不会共享。
-      </p>
-      <p class="help" v-if="faceMsg">{{ faceMsg }}</p>
-      <p class="help" v-if="face.configured">路径：{{ face.path }}</p>
+      <div class="facrow disabled">
+        <label class="upload disabled">
+          选择照片 / 视频 / .y4m
+          <input type="file" accept="image/*,video/*,.y4m" disabled />
+        </label>
+        <button class="danger" disabled>删除</button>
+      </div>
+      <p class="pause-note">因为部分原因, 人脸自动核验功能暂停使用, 需要人脸核验的课程请自行处理</p>
     </div>
 
     <h2>高级设置</h2>
@@ -165,6 +126,28 @@ onMounted(async () => { await load(); await loadFace(); });
 .bar { display: flex; gap: 10px; justify-content: flex-end; align-items: center; }
 .msg { color: #7fd18b; font-size: 12px; }
 .hint { color: #7f8b9e; font-size: 12px; }
+
+/* ------------------------------------------------------------ 人脸核验暂停 ---- */
+.face-paused { opacity: .86; border-style: dashed; }
+.face-head { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; }
+.face-head h3 { margin: 0; }
+.pill { display: inline-flex; align-items: center; padding: 2px 9px; border-radius: 99px; font-size: 11px; font-weight: 500; }
+.pill.off { color: #ffd166; background: rgba(255, 209, 102, .12); border: 1px solid rgba(255, 209, 102, .28); }
+.facrow { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; margin-bottom: 10px; }
+.upload {
+  display: inline-flex; align-items: center; gap: 8px; padding: 8px 13px;
+  border: 1px solid var(--line); border-radius: 10px; background: #1b2331;
+  color: var(--muted); font-size: 13px;
+}
+.upload input { display: none; }
+.upload.disabled, .danger:disabled { opacity: .45; cursor: not-allowed; pointer-events: none; }
+.danger { font-size: 12px; padding: 6px 12px; border-color: #7a2c2c; color: #ff9a9a; background: rgba(122,44,44,.16); }
+.pause-note {
+  margin: 0; padding: 10px 12px; border-radius: 10px;
+  color: #ffd166; background: rgba(255, 209, 102, .08);
+  border: 1px solid rgba(255, 209, 102, .24);
+  font-size: 13px; line-height: 1.65;
+}
 
 /* ------------------------------------------------------------ 手机断点 ---- */
 @media (max-width: 720px) {

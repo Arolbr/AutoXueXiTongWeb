@@ -1,21 +1,21 @@
 <script setup lang="ts">
 const props = defineProps<{
   name: string; title: string; ratio: number; done: number; fail: number;
-  pending: number; detail: string; enabled?: boolean;
+  pending: number; detail: string; enabled?: boolean; tone?: string;
 }>();
 const on = () => props.enabled !== false;
 </script>
 
 <template>
-  <div class="lane" :class="{ off: !on() }">
+  <div class="lane" :class="[{ off: !on() }, tone ? `tone-${tone}` : '']">
     <div class="head">
-      {{ name }}
+      <span class="lane-name">{{ name }}</span>
       <span v-if="!on()" class="tag">未启用</span>
     </div>
     <div class="title">{{ on() ? (title || "等待中") : "本次未勾选" }}</div>
     <div class="bar"><i :style="{ width: Math.round((on() ? ratio : 0) * 100) + '%' }" /></div>
     <div class="meta">
-      <span>{{ Math.round((on() ? ratio : 0) * 100) }}%</span>
+      <span class="pct">{{ Math.round((on() ? ratio : 0) * 100) }}%</span>
       <span>完成 {{ done }}</span>
       <span>失败 {{ fail }}</span>
       <span>待办 {{ pending }}</span>
@@ -25,20 +25,47 @@ const on = () => props.enabled !== false;
 </template>
 
 <style scoped>
-.lane { background: #141a24; border: 1px solid #222a37; border-radius: 10px; padding: 10px; min-height: 108px; }
-.lane.off { opacity: .45; }
-.head { font-size: 12px; color: #7f8b9e; display: flex; align-items: center; gap: 6px; }
-.tag { font-size: 10px; padding: 1px 6px; border-radius: 8px; background: #232c3b; color: #8b98ab; }
-.title { font-weight: 600; margin: 4px 0 8px; font-size: 13px; word-break: break-all; }
-.bar { height: 6px; background: #1d2531; border-radius: 3px; overflow: hidden; }
-.bar i { display: block; height: 100%; background: #2f6fed; transition: width .3s; }
-.meta { display: flex; gap: 10px; font-size: 12px; color: #9aa6b8; margin-top: 8px; }
-.detail { font-size: 12px; color: #6d7889; margin-top: 6px; min-height: 16px; word-break: break-word; }
+.lane {
+  --accent: #6aa8ff;
+  --accent-soft: rgba(106, 168, 255, .15);
+  position: relative; overflow: hidden;
+  background: linear-gradient(155deg, #182233 0%, #121a26 100%);
+  border: 1px solid #263449; border-radius: 14px; padding: 13px 14px 12px 16px;
+  min-height: 124px;
+  transition: transform .18s ease, border-color .18s ease, box-shadow .18s ease;
+}
+.lane::before {
+  content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 3px;
+  background: linear-gradient(180deg, var(--accent), transparent 150%);
+  opacity: .95;
+}
+.lane:hover { transform: translateY(-2px); border-color: #34475f; box-shadow: 0 12px 26px rgba(0, 0, 0, .24); }
+.lane.off { opacity: .42; }
+.lane.off:hover { transform: none; box-shadow: none; }
+.lane.tone-video { --accent: #6aa8ff; --accent-soft: rgba(106, 168, 255, .16); }
+.lane.tone-doc { --accent: #54d6c8; --accent-soft: rgba(84, 214, 200, .14); }
+.lane.tone-quiz { --accent: #a98bff; --accent-soft: rgba(169, 139, 255, .15); }
+.lane.tone-hw { --accent: #ffb86b; --accent-soft: rgba(255, 184, 107, .15); }
+
+.head { display: flex; align-items: center; gap: 7px; font-size: 12px; color: #9fb0c8; font-weight: 500; letter-spacing: .3px; }
+.head::before {
+  content: ""; width: 7px; height: 7px; border-radius: 50%;
+  background: var(--accent); box-shadow: 0 0 9px var(--accent); flex: 0 0 auto;
+}
+.lane-name { color: var(--accent); }
+.tag { font-size: 10px; padding: 1px 7px; border-radius: 99px; background: var(--accent-soft); color: var(--accent); margin-left: 2px; }
+.title { font-weight: 600; margin: 7px 0 10px; font-size: 13.5px; color: #edf3ff; line-height: 1.45; word-break: break-all; min-height: 1.45em; }
+.bar { height: 7px; background: rgba(255, 255, 255, .07); border-radius: 99px; overflow: hidden; }
+.bar i { display: block; height: 100%; border-radius: inherit; background: linear-gradient(90deg, var(--accent), #b98cff); transition: width .35s ease; box-shadow: 0 0 10px var(--accent-soft); }
+.meta { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; font-size: 12px; color: #93a3ba; margin-top: 9px; }
+.meta span { white-space: nowrap; }
+.meta .pct { color: var(--accent); font-weight: 600; font-variant-numeric: tabular-nums; }
+.detail { font-size: 12px; color: #7688a1; margin-top: 6px; min-height: 18px; line-height: 1.5; word-break: break-word; }
 
 @media (max-width: 720px) {
-  .lane { padding: 9px; min-height: 96px; }
-  .meta { flex-wrap: wrap; gap: 4px 10px; font-size: 11.5px; }
-  .title { font-size: 12.5px; margin: 3px 0 7px; }
-  .detail { font-size: 11.5px; }
+  .lane { padding: 11px 12px 10px 14px; min-height: 108px; border-radius: 13px; }
+  .title { font-size: 12.5px; margin: 5px 0 8px; }
+  .meta { flex-wrap: wrap; gap: 4px 9px; font-size: 11.5px; }
+  .detail { font-size: 11.5px; margin-top: 5px; }
 }
 </style>

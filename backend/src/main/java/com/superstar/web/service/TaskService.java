@@ -21,13 +21,19 @@ import java.io.File;
 import java.io.InputStreamReader;
 import java.io.OutputStreamWriter;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.LocalDateTime;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * 任务调度：一个线程 = 一个 Python 子进程，互不影响。
@@ -42,6 +48,9 @@ public class TaskService {
 
     @Value("${superstar.auto-retry-face:2}")
     private int autoRetryFace;
+    /** 人脸自动核验暂停开关；默认 false，不再向任务进程注入人脸视频/照片 */
+    @Value("${superstar.face-auto-enabled:false}")
+    private boolean faceAutoEnabled;
     @Value("${superstar.auto-retry-delay-seconds:20}")
     private int retryDelay;
     private final ObjectMapper json = new ObjectMapper();
@@ -65,7 +74,13 @@ public class TaskService {
     private final com.superstar.web.ws.UserSocket userSocket;
     private final IniBuilder iniBuilder;
     private final com.superstar.web.ws.AdminSocket admin;
+    private final org.springframework.transaction.support.TransactionTemplate txTemplate;
 
+    /**
+     * 调度状态全部在当前 JVM 内存里（running / admitted / QUEUE_LOCK）。
+     * 当前阶段只支持单实例部署；不要把同一个数据库同时挂到多个 Spring Boot 实例上。
+     * 多实例调度需要后续把并发槽与进程归属迁到 Redis / 数据库租约。
+     */
     private final ExecutorService pool = Executors.newCachedThreadPool();
     private static final Object QUEUE_LOCK = new Object();
     private final Map<Long, Process> running = new ConcurrentHashMap<>();
@@ -89,7 +104,8 @@ public class TaskService {
                        TaskSocket socket,
                        com.superstar.web.mapper.AppUserMapper userMapperRef,
                        ConfigService configService, SettingsService settingsService, ProgressCache progressCache, com.superstar.web.ws.UserSocket userSocket, IniBuilder iniBuilder,
-                       com.superstar.web.ws.AdminSocket admin) {
+                       com.superstar.web.ws.AdminSocket admin,
+                       org.springframework.transaction.PlatformTransactionManager txManager) {
         this.taskMapper = taskMapper;
         this.eventMapper = eventMapper;
         this.socket = socket;
@@ -100,6 +116,7 @@ public class TaskService {
         this.userSocket = userSocket;
         this.iniBuilder = iniBuilder;
         this.admin = admin;
+        this.txTemplate = new org.springframework.transaction.support.TransactionTemplate(txManager);
     }
 
     public TaskEntity get(Long taskId) {
@@ -237,54 +254,195 @@ public class TaskService {
         return Map.of("ok", false, "error", "读取进度失败（bridge 无 progress 输出）");
     }
 
+    static final class ChromeProcInfo {
+        final long pid;
+        final String command;
+
+        ChromeProcInfo(long pid, String command) {
+            this.pid = pid;
+            this.command = command;
+        }
+    }
+
     /**
-     * 清扫僵尸 Chrome：命令行里带 chrome-profile-<taskId>- 的进程，
-     * 如果那个任务已经不在 running 里，就直接杀掉。
-     * 每 3 分钟跑一次，任务结束也会调用一次。
+     * 只扫描本服务 data 目录下、命令行带 --user-data-dir=.../chrome-profile-<taskId>-<ts> 的 Chrome。
+     * 返回受管 profile 的规范化路径；不属于本服务的浏览器一律返回 null（绝不碰用户自己的 Chrome）。
      */
-    @org.springframework.scheduling.annotation.Scheduled(fixedDelay = 180_000)
-    public void sweepOrphanChrome() {
+    static String managedProfileOf(String command, Path managedDataDir) {
+        if (command == null) return null;
+        String raw;
+        // 兼容三种命令行写法：--user-data-dir=path、--user-data-dir="带 空格/path"、"--user-data-dir=带 空格/path"
+        Matcher wholeQuoted = Pattern.compile("\"(--user-data-dir=[^\"]+)\"").matcher(command);
+        if (wholeQuoted.find()) {
+            raw = wholeQuoted.group(1).substring("--user-data-dir=".length());
+        } else {
+            Matcher m = Pattern.compile("--user-data-dir=(?:\"([^\"]+)\"|'([^']+)'|([^\\s]+))").matcher(command);
+            if (!m.find()) return null;
+            raw = m.group(1) != null ? m.group(1) : (m.group(2) != null ? m.group(2) : m.group(3));
+        }
+        if (raw == null || raw.isBlank()) return null;
         try {
-            String ps = "Get-CimInstance Win32_Process -Filter \"Name='chrome.exe'\" "
-                    + "| Where-Object { $_.CommandLine -like '*chrome-profile*' } "
-                    + "| ForEach-Object { \"$($_.ProcessId)|$($_.CommandLine)\" }";
-            if (!isWindows()) {
-                // Linux/macOS：按命令行片段杀掉我们自己的 Chrome
-                try {
-                    new ProcessBuilder("pkill", "-f", "chrome-profile")
-                            .start().waitFor(10, java.util.concurrent.TimeUnit.SECONDS);
-                } catch (Exception ignored) {
-                }
-                return;
+            Path profile = Path.of(raw).toAbsolutePath().normalize();
+            String profileStr = profile.toString().replace('\\', '/');
+            String rootStr = managedDataDir.toString().replace('\\', '/');
+            if (isWindows()) {
+                if (!profileStr.toLowerCase(Locale.ROOT).startsWith(rootStr.toLowerCase(Locale.ROOT) + "/")) return null;
+            } else if (!profile.startsWith(managedDataDir)) {
+                return null;
             }
-            Process p = new ProcessBuilder("powershell", "-NoProfile", "-Command", ps)
-                    .redirectErrorStream(true).start();
-            try (var r = new BufferedReader(new java.io.InputStreamReader(
-                    p.getInputStream(), java.nio.charset.StandardCharsets.UTF_8))) {
-                String line;
-                int killed = 0;
-                while ((line = r.readLine()) != null) {
-                    int bar = line.indexOf('|');
-                    if (bar <= 0) continue;
-                    String pidStr = line.substring(0, bar).trim();
-                    String cmd = line.substring(bar + 1);
-                    java.util.regex.Matcher m = java.util.regex.Pattern
-                            .compile("chrome-profile-(\\d+)-").matcher(cmd);
-                    Long ownerTask = m.find() ? Long.valueOf(m.group(1)) : null;
-                    boolean alive = ownerTask != null && running.containsKey(ownerTask);
-                    if (!alive) {
+            String base = profile.getFileName().toString();
+            // 例：chrome-profile-123-1760000000000  或 多线路的 ...-1
+            if (!base.matches("chrome-profile-\\d+-[0-9]+(?:-\\d+)?")) return null;
+            return profile.toString();
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private static Long ownerTaskOf(String profilePath) {
+        try {
+            String base = Path.of(profilePath).getFileName().toString();
+            Matcher m = Pattern.compile("chrome-profile-(\\d+)-").matcher(base);
+            return m.find() ? Long.valueOf(m.group(1)) : null;
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    /** 只读取系统进程列表里的命令行，用来识别受管 Chrome；不执行任何结束操作。 */
+    static List<ChromeProcInfo> listChromeProcesses() {
+        List<ChromeProcInfo> out = new ArrayList<>();
+        try {
+            if (isWindows()) {
+                // 注意：不要在这里用双引号。ProcessBuilder 把 -Command 作为单个参数传给 Windows PowerShell 时，
+                // 嵌套双引号会被吞掉导致脚本语法错误；改用单引号 + 字符串拼接。
+                String ps = "Get-CimInstance Win32_Process -Filter 'Name=''chrome.exe''' "
+                        + "| ForEach-Object { $_.ProcessId.ToString() + '|' + $_.CommandLine }";
+                Process p = new ProcessBuilder("powershell", "-NoProfile", "-Command", ps)
+                        .redirectErrorStream(true).start();
+                try (BufferedReader r = new BufferedReader(new java.io.InputStreamReader(
+                        p.getInputStream(), StandardCharsets.UTF_8))) {
+                    String line;
+                    while ((line = r.readLine()) != null) {
+                        int bar = line.indexOf('|');
+                        if (bar <= 0) continue;
+                        long pid;
+                        try { pid = Long.parseLong(line.substring(0, bar).trim()); } catch (Exception e) { continue; }
+                        out.add(new ChromeProcInfo(pid, line.substring(bar + 1)));
+                    }
+                }
+                p.waitFor(10, java.util.concurrent.TimeUnit.SECONDS);
+            } else if (new File("/proc").isDirectory()) {
+                // Linux / Android：/proc/<pid>/cmdline 是 NUL 分隔的 argv，不依赖 pkill 的模糊匹配
+                try (var stream = Files.list(Path.of("/proc"))) {
+                    for (Path dir : stream.toList()) {
+                        String name = dir.getFileName().toString();
+                        if (name.isEmpty() || !name.chars().allMatch(Character::isDigit)) continue;
+                        long pid;
+                        try { pid = Long.parseLong(name); } catch (Exception e) { continue; }
+                        if (pid == ProcessHandle.current().pid()) continue;
                         try {
-                            killProcess(pidStr);
-                            killed++;
+                            byte[] raw = Files.readAllBytes(dir.resolve("cmdline"));
+                            if (raw.length == 0) continue;
+                            String cmd = new String(raw, StandardCharsets.UTF_8).replace('\0', ' ').trim();
+                            if (cmd.isEmpty()) continue;
+                            String lower = cmd.toLowerCase(Locale.ROOT);
+                            if (!lower.contains("chrome") && !lower.contains("chromium")) continue;
+                            out.add(new ChromeProcInfo(pid, cmd));
                         } catch (Exception ignored) {
                         }
                     }
                 }
-                if (killed > 0) log.info("清扫僵尸 Chrome：杀掉 {} 个进程", killed);
+            } else {
+                // macOS 等没有 /proc 的类 Unix：ps 读取 pid + 完整命令行
+                Process p = new ProcessBuilder("ps", "-axo", "pid=,command=")
+                        .redirectErrorStream(true).start();
+                try (BufferedReader r = new BufferedReader(new java.io.InputStreamReader(
+                        p.getInputStream(), StandardCharsets.UTF_8))) {
+                    String line;
+                    while ((line = r.readLine()) != null) {
+                        String s = line.trim();
+                        int sp = s.indexOf(' ');
+                        if (sp <= 0) continue;
+                        long pid;
+                        try { pid = Long.parseLong(s.substring(0, sp).trim()); } catch (Exception e) { continue; }
+                        String cmd = s.substring(sp + 1);
+                        String lower = cmd.toLowerCase(Locale.ROOT);
+                        if (!lower.contains("chrome") && !lower.contains("chromium")) continue;
+                        out.add(new ChromeProcInfo(pid, cmd));
+                    }
+                }
+                p.waitFor(10, java.util.concurrent.TimeUnit.SECONDS);
             }
         } catch (Exception e) {
-            log.debug("清扫 Chrome 失败: {}", e.toString());
+            log.debug("扫描 Chrome 进程失败: {}", e.toString());
         }
+        return out;
+    }
+
+    private Path managedDataDir() {
+        File base = new File(System.getProperty("user.dir"));
+        File homeDir = new File(superstarHome);
+        if (!homeDir.isAbsolute()) homeDir = new File(base, superstarHome);
+        return homeDir.toPath().resolve("data").toAbsolutePath().normalize();
+    }
+
+    /** 进程是否当前某个存活 Python 任务进程的后代（Chrome 由 bridge 拉起，天然是它的后代）。 */
+    private boolean isDescendantOfLiveBridge(long pid) {
+        for (Process bridge : running.values()) {
+            try {
+                if (bridge != null && bridge.isAlive()
+                        && bridge.toHandle().descendants().anyMatch(h -> h.pid() == pid)) {
+                    return true;
+                }
+            } catch (Exception ignored) {
+            }
+        }
+        return false;
+    }
+
+    /**
+     * 清扫失效任务残留的受管 Chrome。
+     * onlyTaskId == null：全量扫描（定时任务 / 启动清理），只杀不属于任何存活 bridge 后代的受管进程。
+     * onlyTaskId != null：只清理这个任务自己的 profile（任务 finally 用）。
+     * 不再使用 pkill / 模糊 marker 全局杀进程。
+     */
+    private int sweepOrphanChromeFor(Long onlyTaskId) {
+        try {
+            Path root = managedDataDir();
+            int killed = 0;
+            for (ChromeProcInfo info : listChromeProcesses()) {
+                String profile = managedProfileOf(info.command, root);
+                if (profile == null) continue;
+                Long owner = ownerTaskOf(profile);
+                if (owner == null) continue;
+                if (onlyTaskId != null && !onlyTaskId.equals(owner)) continue;
+                // 关键：属于当前存活任务进程树的 Chrome 一律不动（即使 sweep 与任务并发执行）
+                if (isDescendantOfLiveBridge(info.pid)) continue;
+                try {
+                    killProcess(String.valueOf(info.pid));
+                    killed++;
+                } catch (Exception ignored) {
+                }
+            }
+            if (killed > 0) {
+                if (onlyTaskId == null) log.info("清扫僵尸 Chrome：回收 {} 个仅属于失效任务的受管进程", killed);
+                else log.debug("任务 {} 回收残留 Chrome：{} 个进程", onlyTaskId, killed);
+            }
+            return killed;
+        } catch (Exception e) {
+            log.debug("清扫 Chrome 失败: {}", e.toString());
+            return 0;
+        }
+    }
+
+    /**
+     * 清扫僵尸 Chrome：只处理本服务 data 目录下、带受管 chrome-profile-<taskId>-<ts> 的进程，
+     * 并且只清理已不属于任何存活任务进程的孤儿。每 3 分钟跑一次，任务结束也会精确调用一次。
+     */
+    @org.springframework.scheduling.annotation.Scheduled(fixedDelay = 180_000)
+    public void sweepOrphanChrome() {
+        sweepOrphanChromeFor(null);
     }
 
     private static void killProcess(String pid) {
@@ -318,32 +476,6 @@ public class TaskService {
 
     private static boolean isWindows() {
         return System.getProperty("os.name", "").toLowerCase().contains("win");
-    }
-
-    /** 杀掉命令行里带某段 profile 标识的 chrome（只动我们自己的，不碰用户浏览器）。 */
-    public int killChromeByProfile(String marker) {
-        if (marker == null || marker.isBlank()) return 0;
-        String ps = "Get-CimInstance Win32_Process -Filter \"Name='chrome.exe'\" "
-                + "| Where-Object { $_.CommandLine -like '*" + marker + "*' } "
-                + "| ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }";
-        try {
-            if (!isWindows()) {
-                try {
-                    new ProcessBuilder("pkill", "-f", marker)
-                            .start().waitFor(10, java.util.concurrent.TimeUnit.SECONDS);
-                    return 1;
-                } catch (Exception e) {
-                    return 0;
-                }
-            }
-            Process p = new ProcessBuilder("powershell", "-NoProfile", "-Command", ps)
-                    .redirectErrorStream(true).start();
-            p.waitFor(20, java.util.concurrent.TimeUnit.SECONDS);
-            return 1;
-        } catch (Exception e) {
-            log.debug("清理 chrome 失败: {}", e.toString());
-            return 0;
-        }
     }
 
     /** 任务归属校验：只有本人（或管理员）能看事件、发验证码、停止、续跑。 */
@@ -436,22 +568,30 @@ public class TaskService {
     }
 
     public TaskEntity create(Long userId, String account, String configText, int quota) {
-        long active = activeCount(userId);
-        if (quota > 0 && active >= quota) {
-            throw new org.springframework.web.server.ResponseStatusException(
-                    org.springframework.http.HttpStatus.TOO_MANY_REQUESTS,
-                    "已达并发上限（" + active + "/" + quota + "）：请等当前任务结束，或联系管理员调高配额");
-        }
-        TaskEntity t = new TaskEntity();
-        t.setUserId(userId);
-        t.setUserId(userId);
-        t.setAccount(account);
-        t.setConfigText(configText);
-        t.setStatus("PENDING");
-        t.setRetryCount(0);
-        t.setPriority(0);
-        t.setCreatedAt(LocalDateTime.now());
-        taskMapper.insert(t);
+        // 同一用户的「查活跃任务数 + 插入」放进同一个数据库事务，并用 app_user 行锁串行化：
+        // 并发创建（跨线程 / 未来跨 JVM 实例）不会同时通过配额检查。
+        TaskEntity t = txTemplate.execute(status -> {
+            if (userId != null) {
+                userMapperRef.lockUserForTaskCreate(userId);
+            }
+            long active = activeCount(userId);
+            if (quota > 0 && active >= quota) {
+                throw new org.springframework.web.server.ResponseStatusException(
+                        org.springframework.http.HttpStatus.TOO_MANY_REQUESTS,
+                        "已达并发上限（" + active + "/" + quota + "）：请等当前任务结束，或联系管理员调高配额");
+            }
+            TaskEntity nt = new TaskEntity();
+            nt.setUserId(userId);
+            nt.setAccount(account);
+            nt.setConfigText(configText);
+            nt.setStatus("PENDING");
+            nt.setRetryCount(0);
+            nt.setPriority(0);
+            nt.setCreatedAt(LocalDateTime.now());
+            taskMapper.insert(nt);
+            return nt;
+        });
+        if (t == null) throw new IllegalStateException("创建任务失败");
         admin.signal("queue");                       // 管理端实时刷新
         try {
             admin.signal("queue");                       // 新任务入队：管理端列表实时更新
@@ -665,12 +805,16 @@ public class TaskService {
      * 排队：优先级大的先跑；同优先级按 id 先后。
      * 用轮询 + 全局锁实现，不引入额外调度框架。
      */
-    private void awaitTurn(Long taskId) {
+    /**
+     * 等待调度资格。
+     * @return true = 已占住 admitted 并发槽并落库 RUNNING；false = 任务被停止/删除或线程被中断，绝不能继续启动进程
+     */
+    private boolean awaitTurn(Long taskId) {
         final Object lock = QUEUE_LOCK;
         while (true) {
             synchronized (lock) {
                 TaskEntity me = taskMapper.selectById(taskId);
-                if (me == null || "STOPPED".equals(me.getStatus())) return;
+                if (me == null || !"PENDING".equals(me.getStatus())) return false;
                 int myPriority = me.getPriority() == null ? 0 : me.getPriority();
                 java.util.List<TaskEntity> waiting = taskMapper.selectList(
                         new QueryWrapper<TaskEntity>().eq("status", "PENDING"));
@@ -683,15 +827,20 @@ public class TaskService {
                 if (!ahead && free) {
                     admitted.add(taskId);       // 先占位，再落状态，避免并发绕过上限
                     me.setStatus("RUNNING");
-                    taskMapper.updateById(me);
-                    return;
+                    try {
+                        taskMapper.updateById(me);
+                    } catch (RuntimeException e) {
+                        admitted.remove(taskId); // 落库失败就释放槽位，避免永久占位
+                        throw e;
+                    }
+                    return true;
                 }
             }
             try {
                 Thread.sleep(800);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
-                return;
+                return false;
             }
         }
     }
@@ -699,15 +848,17 @@ public class TaskService {
     private void runTask(Long taskId) {
         TaskEntity task = taskMapper.selectById(taskId);
         if (task == null) return;
-        awaitTurn(taskId);
+        if (!awaitTurn(taskId)) return;      // 被停止/删除或线程被中断：没有拿到并发资格，不能启动子进程
         task = taskMapper.selectById(taskId);
-        if (task == null || "STOPPED".equals(task.getStatus())) return;
-        task.setStatus("RUNNING");
-        taskMapper.updateById(task);
+        if (task == null || !"RUNNING".equals(task.getStatus())) {
+            admitted.remove(taskId);         // awaitTurn 后、启动前被 stop/删除：释放刚占的槽位
+            return;
+        }
         socket.broadcast(taskId, "{\"type\":\"status\",\"status\":\"RUNNING\"}");
         admin.signal("queue");
 
         boolean captcha = false;
+        Process procRef = null;
         try {
             String cfg = task.getConfigText() == null ? "" : task.getConfigText();
             // 库里存的是脱敏 ini（api_key 为空），真正执行前用当前账号的 Key 回填
@@ -740,7 +891,7 @@ public class TaskService {
             String profileTag = "chrome-profile-" + taskId + "-" + System.currentTimeMillis();
             pb.environment().put("SUPERSTAR_PROFILE", profileTag);
             // 人脸：该用户自己的 y4m，没有就不设（走人工）
-            try {
+            if (faceAutoEnabled) try {
                 com.superstar.web.entity.AppUser fu = userMapperRef.selectById(task.getUserId());
                 if (fu != null && fu.getFaceY4m() != null && !fu.getFaceY4m().isBlank()) {
                     pb.environment().put("SUPERSTAR_FACE_Y4M", fu.getFaceY4m());
@@ -758,6 +909,29 @@ public class TaskService {
             }
             pb.redirectErrorStream(false);
             Process proc = pb.start();
+            procRef = proc;
+            // stderr 必须由独立线程持续读走：第三方库/告警写满管道缓冲区会阻塞 Python，表现为整个任务卡死。
+            // 只写 Java 日志（debug），不混入 stdout 的 JSONL 业务事件流。
+            final Long errTaskId = taskId;
+            Thread stderrDrainer = new Thread(() -> {
+                try (BufferedReader err = new BufferedReader(new InputStreamReader(
+                        proc.getErrorStream(), StandardCharsets.UTF_8))) {
+                    String el;
+                    int errLines = 0;
+                    while ((el = err.readLine()) != null) {
+                        String msg = el.trim();
+                        if (msg.isEmpty()) continue;
+                        if (errLines < 50) {
+                            log.debug("任务 {} stderr: {}", errTaskId,
+                                    msg.length() > 500 ? msg.substring(0, 500) : msg);
+                        }
+                        errLines++;
+                    }
+                } catch (Exception ignored) {
+                }
+            }, "task-stderr-" + taskId);
+            stderrDrainer.setDaemon(true);
+            stderrDrainer.start();
             running.put(taskId, proc);
             task.setPid(proc.pid());
             taskMapper.updateById(task);
@@ -797,7 +971,18 @@ public class TaskService {
             task.setStatus("FAILED");
             task.setErrorMsg(e.toString());
         } finally {
-            killChromeByProfile("chrome-profile-" + taskId + "-");
+            // 异常退出时 bridge 可能还在跑：先结束本任务的 bridge 进程，再清理它名下的受管 Chrome
+            if (procRef != null && procRef.isAlive()) {
+                killTree(procRef);
+                try {
+                    procRef.waitFor(5, java.util.concurrent.TimeUnit.SECONDS);
+                } catch (Exception ignored) {
+                }
+            }
+            running.remove(taskId);
+            stdins.remove(taskId);
+            // 只清理本任务自己的、已经不属于任何存活 bridge 进程树的受管 Chrome
+            sweepOrphanChromeFor(taskId);
             try {
                 java.nio.file.Path data = java.nio.file.Path.of(superstarHome, "data");
                 if (java.nio.file.Files.isDirectory(data)) {
@@ -811,9 +996,7 @@ public class TaskService {
                 }
             } catch (Exception ignored) {
             }
-            running.remove(taskId);
             admitted.remove(taskId);
-            stdins.remove(taskId);
             task.setFinishedAt(LocalDateTime.now());
             // 用户主动停止的：DB 里已经是 STOPPED，别用退出码把它改回 FAILED
             try {
@@ -948,7 +1131,8 @@ public class TaskService {
     /** 启动时清理上次遗留的 Chrome（否则 renderer 会越攒越多，吃内存）。 */
     @jakarta.annotation.PostConstruct
     public void cleanupOrphanChrome() {
-        killChromeByProfile("chrome-profile");
+        // 只回收受管 profile 且不属于任何存活任务进程的 Chrome，不再全局 pkill/模糊匹配
+        sweepOrphanChromeFor(null);
         int removed = cleanupOldProfiles(7);
         log.info("启动清理：已回收遗留的 Chrome 进程，删除 {} 个过期 profile 目录", removed);
     }

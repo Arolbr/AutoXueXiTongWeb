@@ -380,7 +380,10 @@ def load(path: str | os.PathLike[str] | None = None) -> Config:
             headless=_as_bool(vd.get("headless"), True),
             playback_rate=_as_float(vd.get("playback_rate"), 1.5) or 1.0,
             chrome_path=vd.get("chrome_path", VideoCfg().chrome_path).strip().strip('"'),
-            profile_dir=_path(vd.get("profile_dir"), "data/chrome-profile"),
+            profile_dir=_path(
+                vd.get("profile_dir"),
+                "data/" + (os.environ.get("SUPERSTAR_PROFILE", "").strip() or "chrome-profile"),
+            ),
             port=_as_int(vd.get("port"), 9340),
             load_timeout=_as_int(vd.get("load_timeout"), 45),
             idle_timeout=_as_int(vd.get("idle_timeout"), 240),
@@ -478,4 +481,3 @@ def dump(cfg: Config) -> dict[str, Any]:
     if data["account"].get("password"):
         data["account"]["password"] = "***"
     return data
-
