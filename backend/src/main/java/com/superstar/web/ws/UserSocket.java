@@ -1,6 +1,5 @@
 package com.superstar.web.ws;
 
-import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
 import com.superstar.web.entity.AppUser;
 import com.superstar.web.mapper.AppUserMapper;
 import com.superstar.web.service.WsTicketService;
@@ -23,7 +22,7 @@ import java.util.concurrent.ConcurrentHashMap;
  * 光靠 API 403 只能在他下一次请求时才发现；有了这条通道，
  * 管理员一点封禁，浏览器当场退回登录页。
  *
- * 握手仍然要 token：/ws/user?token=xxx。
+ * 握手只接受一次性 ticket：/ws/user?ticket=xxx（由 /api/ws/ticket 换取，scope=user）。
  */
 @Component
 public class UserSocket extends TextWebSocketHandler {
@@ -100,39 +99,21 @@ public class UserSocket extends TextWebSocketHandler {
 
     private AppUser userOf(WebSocketSession session) {
         try {
-            // 一次性 ticket 优先（前端用 /api/ws/ticket 换取）
-            try {
-                String q = session.getUri() == null ? "" : session.getUri().getQuery();
-                String tk = null;
-                if (q != null && !q.isBlank()) {
-                    for (String kv : q.split("&")) {
-                        int i = kv.indexOf('=');
-                        if (i > 0 && "ticket".equals(kv.substring(0, i))) {
-                            tk = java.net.URLDecoder.decode(kv.substring(i + 1),
-                                    java.nio.charset.StandardCharsets.UTF_8);
-                        }
-                    }
-                }
-                WsTicketService.Ticket t = tickets.consume(tk);
-                if (t != null) {
-                    AppUser tu = userMapper.selectById(t.userId());
-                    if (tu != null && (tu.getBanned() == null || tu.getBanned() != 1)) return tu;
-                }
-            } catch (Exception ignored) {
-            }
-
             String query = session.getUri() == null ? "" : session.getUri().getQuery();
-            String token = null;
+            String tk = null;
             if (query != null && !query.isBlank()) {
                 for (String kv : query.split("&")) {
                     int i = kv.indexOf('=');
-                    if (i > 0 && "token".equals(kv.substring(0, i))) {
-                        token = URLDecoder.decode(kv.substring(i + 1), StandardCharsets.UTF_8);
+                    if (i > 0 && "ticket".equals(kv.substring(0, i))) {
+                        tk = URLDecoder.decode(kv.substring(i + 1), StandardCharsets.UTF_8);
                     }
                 }
             }
-            if (token == null || token.isBlank()) return null;
-            return userMapper.selectOne(new QueryWrapper<AppUser>().eq("token", token).last("limit 1"));
+            WsTicketService.Ticket t = tickets.consume(tk);
+            if (t == null || !"user".equals(t.scope())) return null;
+            AppUser tu = userMapper.selectById(t.userId());
+            if (tu == null || (tu.getBanned() != null && tu.getBanned() == 1)) return null;
+            return tu;
         } catch (Exception e) {
             return null;
         }

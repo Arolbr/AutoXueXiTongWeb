@@ -30,6 +30,15 @@ public class LoginService {
     private String bridge;
     @Value("${superstar.home:./python-core}")
     private String home;
+    @Value("${superstar.login-max-total:20}")
+    private int maxTotalSessions = 20;
+    @Value("${superstar.login-max-per-ip:4}")
+    private int maxPerIpSessions = 4;
+    @Value("${superstar.login-rate-per-minute:12}")
+    private int maxStartsPerMinute = 12;
+    /** 来源 IP -> 最近 1 分钟登录启动时间（防刷进程） */
+    private final Map<String, java.util.ArrayDeque<Long>> startsByIp = new ConcurrentHashMap<>();
+    private final Object admissionLock = new Object();
 
     public LoginService(LoginSocket socket) {
         this.socket = socket;
@@ -41,11 +50,14 @@ public class LoginService {
         public volatile JsonNode result;
         /** password / sms / qr */
         public volatile String method = "password";
+        public volatile String clientIp = "unknown";
         public volatile long startedAt = System.currentTimeMillis();
         /** 结束时间（毫秒）。>0 表示这次登录已经出结果，可以被清理器回收。 */
         public volatile long finishedAt;
         /** 最后一行原始输出（非 JSON 或异常时用于定位） */
         public volatile String lastRaw;
+        /** 本次登录会话的短信发送时间，用于服务端限频（不信任前端倒计时） */
+        public final java.util.ArrayDeque<Long> smsSends = new java.util.ArrayDeque<>();
     }
 
     private final java.util.concurrent.ScheduledExecutorService cleaner =
@@ -84,25 +96,48 @@ public class LoginService {
                 }
                 return false;
             });
+            // 重放缓存也有 10 分钟 TTL；顺手清理，避免长期运行后 Map 无限增长
+            finalResults.entrySet().removeIf(e -> {
+                Long at = finalAt.get(e.getKey());
+                if (at != null && now - at > 600_000L) {
+                    finalAt.remove(e.getKey());
+                    finalMethods.remove(e.getKey());
+                    return true;
+                }
+                return false;
+            });
         }, 1, 1, java.util.concurrent.TimeUnit.MINUTES);
     }
 
     public String start(String username, String password) throws Exception {
-        return spawn("password", Map.of("cmd", "login", "username", username, "password", password));
+        return start(username, password, "unknown");
+    }
+
+    public String start(String username, String password, String clientIp) throws Exception {
+        return spawn("password", Map.of("cmd", "login", "username", username, "password", password), clientIp);
     }
 
     /** 手机验证码登录：先拉起独立 Python 会话进程（保持 JSESSIONID），再等前端发码/填码。 */
     public String startSms(String phone) throws Exception {
-        return spawn("sms", Map.of("cmd", "login_sms_start", "phone", phone));
+        return startSms(phone, "unknown");
+    }
+
+    public String startSms(String phone, String clientIp) throws Exception {
+        return spawn("sms", Map.of("cmd", "login_sms_start", "phone", phone), clientIp);
     }
 
     /** 扫码登录：拉起独立 Python 会话进程，二维码图片与扫码状态通过登录 WS 推送。 */
     public String startQr() throws Exception {
-        return spawn("qr", Map.of("cmd", "qr_login"));
+        return startQr("unknown");
     }
 
-    private String spawn(String method, Map<String, Object> command) throws Exception {
+    public String startQr(String clientIp) throws Exception {
+        return spawn("qr", Map.of("cmd", "qr_login"), clientIp);
+    }
+
+    private String spawn(String method, Map<String, Object> command, String clientIp) throws Exception {
         String id = UUID.randomUUID().toString().replace("-", "");
+        String ip = (clientIp == null || clientIp.isBlank()) ? "unknown" : clientIp.trim();
         // 相对路径一律按程序运行目录解析，并把子进程 stderr 并入 stdout，失败时能看见原因
         java.io.File base = new java.io.File(System.getProperty("user.dir"));
         java.io.File bridgeFile = new java.io.File(bridge);
@@ -115,19 +150,93 @@ public class LoginService {
         pb.redirectErrorStream(true);
         pb.environment().put("SUPERSTAR_HOME", homeDir.getAbsolutePath());
         pb.environment().put("PYTHONIOENCODING", "utf-8");
-        Process p = pb.start();
-        Session s = new Session();
-        s.proc = p;
-        s.method = method;
-        s.stdin = new BufferedWriter(new OutputStreamWriter(p.getOutputStream(), StandardCharsets.UTF_8));
-        s.stdin.write(json.writeValueAsString(command));
-        s.stdin.write("\n");
-        s.stdin.flush();
-        sessions.put(id, s);
-        Thread t = new Thread(() -> pump(id, s), "login-" + id);
-        t.setDaemon(true);
-        t.start();
-        return id;
+        java.util.ArrayDeque<Long> hist;
+        synchronized (admissionLock) {
+            long now = System.currentTimeMillis();
+            int total = 0;
+            int sameIp = 0;
+            for (Session old : sessions.values()) {
+                if (old.finishedAt == 0 && old.proc.isAlive()) {
+                    total++;
+                    if (ip.equals(old.clientIp)) sameIp++;
+                }
+            }
+            if (total >= maxTotalSessions) {
+                throw new org.springframework.web.server.ResponseStatusException(
+                        org.springframework.http.HttpStatus.TOO_MANY_REQUESTS, "登录服务繁忙，请稍后重试");
+            }
+            if (sameIp >= maxPerIpSessions) {
+                throw new org.springframework.web.server.ResponseStatusException(
+                        org.springframework.http.HttpStatus.TOO_MANY_REQUESTS, "当前网络登录会话过多，请稍后重试");
+            }
+            hist = startsByIp.computeIfAbsent(ip, k -> new java.util.ArrayDeque<>());
+            synchronized (hist) {
+                while (!hist.isEmpty() && now - hist.peekFirst() > 60_000L) hist.pollFirst();
+                if (hist.size() >= maxStartsPerMinute) {
+                    throw new org.springframework.web.server.ResponseStatusException(
+                            org.springframework.http.HttpStatus.TOO_MANY_REQUESTS, "登录请求过于频繁，请稍后再试");
+                }
+                hist.addLast(now);
+            }
+            // 清理已经结束且超过 1 分钟的 IP 历史桶，避免长期运行时 Map 无限增长
+            if (startsByIp.size() > 256) {
+                startsByIp.entrySet().removeIf(e -> {
+                    var q = e.getValue();
+                    synchronized (q) {
+                        while (!q.isEmpty() && now - q.peekFirst() > 60_000L) q.pollFirst();
+                        return q.isEmpty();
+                    }
+                });
+            }
+            Process p = null;
+            try {
+                p = pb.start();
+                Session s = new Session();
+                s.proc = p;
+                s.method = method;
+                s.clientIp = ip;
+                s.stdin = new BufferedWriter(new OutputStreamWriter(p.getOutputStream(), StandardCharsets.UTF_8));
+                s.stdin.write(json.writeValueAsString(command));
+                s.stdin.write("\n");
+                s.stdin.flush();
+                sessions.put(id, s);
+                Thread t = new Thread(() -> pump(id, s), "login-" + id);
+                t.setDaemon(true);
+                t.start();
+                return id;
+            } catch (Exception e) {
+                // 子进程启动/写命令失败：立即销毁，别留下僵尸进程
+                if (p != null) {
+                    try { p.destroyForcibly(); } catch (Exception ignored) {}
+                }
+                synchronized (hist) {
+                    hist.pollLast();
+                }
+                throw e;
+            }
+        }
+    }
+
+    /** 短信发送服务端限频：同一登录会话 5 秒内不重复发，10 分钟最多 8 次。 */
+    public void checkSmsRate(String id) {
+        Session s = sessions.get(id);
+        if (s == null) {
+            throw new org.springframework.web.server.ResponseStatusException(
+                    org.springframework.http.HttpStatus.BAD_REQUEST, "登录会话不存在，请重新获取验证码");
+        }
+        long now = System.currentTimeMillis();
+        synchronized (s.smsSends) {
+            while (!s.smsSends.isEmpty() && now - s.smsSends.peekFirst() > 600_000L) s.smsSends.pollFirst();
+            if (!s.smsSends.isEmpty() && now - s.smsSends.peekLast() < 5_000L) {
+                throw new org.springframework.web.server.ResponseStatusException(
+                        org.springframework.http.HttpStatus.TOO_MANY_REQUESTS, "验证码发送过于频繁，请稍后再试");
+            }
+            if (s.smsSends.size() >= 8) {
+                throw new org.springframework.web.server.ResponseStatusException(
+                        org.springframework.http.HttpStatus.TOO_MANY_REQUESTS, "验证码发送次数过多，请重新获取登录会话");
+            }
+            s.smsSends.addLast(now);
+        }
     }
 
     private void pump(String id, Session s) {
@@ -196,17 +305,25 @@ public class LoginService {
     /** 当前登录会话的方式；会话不存在返回 null。管理员入口只允许 password。 */
     public String methodOf(String id) {
         Session s = sessions.get(id);
-        return s == null ? null : s.method;
+        if (s != null) return s.method;
+        return finalMethods.get(id);
     }
 
     /** 登录成功后的结果缓存：会话被 close 后，前端再查一次也能拿到（避免"会话不存在"） */
     private final Map<String, JsonNode> finalResults = new ConcurrentHashMap<>();
     private final Map<String, Long> finalAt = new ConcurrentHashMap<>();
+    private final Map<String, String> finalMethods = new ConcurrentHashMap<>();
 
     /** 记录最终结果（含 token），供后续 status 重放，10 分钟后过期 */
     public void remember(String id, JsonNode result) {
+        remember(id, result, null);
+    }
+
+    /** 记录最终结果并保留登录方式，供后续 status 重放；关闭会话时不再清掉这份缓存。 */
+    public void remember(String id, JsonNode result, String method) {
         finalResults.put(id, result);
         finalAt.put(id, System.currentTimeMillis());
+        if (method != null && !method.isBlank()) finalMethods.put(id, method);
     }
 
     public JsonNode status(String id) {
@@ -224,13 +341,18 @@ public class LoginService {
     }
 
     public void close(String id) {
-        if (sessions.containsKey(id)) {   // 仅移除活会话，结果缓存保留
-            finalResults.remove(id);
-            finalAt.remove(id);
-        }
+        // 只关闭活会话/销毁进程；finalResults 重放缓存由 status 主动读取，10 分钟后自动清理。
         Session s = sessions.remove(id);
         if (s != null) {
             try { s.proc.destroyForcibly(); } catch (Exception ignored) {}
         }
+    }
+
+    /** 用户主动取消登录会话：连同重放缓存一起丢弃（成功登录读取结果后的清理也走这里）。 */
+    public void cancel(String id) {
+        finalResults.remove(id);
+        finalAt.remove(id);
+        finalMethods.remove(id);
+        close(id);
     }
 }

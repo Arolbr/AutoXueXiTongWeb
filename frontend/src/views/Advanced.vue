@@ -9,6 +9,71 @@ const values = ref<Record<string, any>>({});
 const msg = ref("");
 const busy = ref(false);
 
+// ---- AI 答题配置（从向导弹窗搬到这里，可随时查看/修改） ----
+const aiConfigured = ref(false);
+const aiMasked = ref("");
+const aiModel = ref("deepseek-chat");
+const savedAiModel = ref("deepseek-chat");
+const aiKey = ref("");
+const aiBusy = ref(false);
+const aiMsg = ref("");
+const aiMsgOk = ref(false);
+
+async function loadAi() {
+  try {
+    const c: any = await api.config();
+    aiConfigured.value = !!c.aiConfigured;
+    aiMasked.value = c.aiKeyMasked || c.config?.ai?.api_key || "";
+    aiModel.value = c.config?.ai?.model || "deepseek-chat";
+    savedAiModel.value = aiModel.value;
+  } catch (e: any) {
+    aiMsg.value = e?.message || "读取 AI 配置失败";
+  }
+}
+
+async function saveAi() {
+  aiMsg.value = "";
+  aiMsgOk.value = false;
+  const key = aiKey.value.trim();
+  if (!key && !aiConfigured.value) {
+    aiMsg.value = "请填写 DeepSeek API Key";
+    return;
+  }
+  aiBusy.value = true;
+  try {
+    if (!key) {
+      // Key 留空：保留原 Key，只修改模型（如果模型也变了）
+      if (aiModel.value === savedAiModel.value) {
+        aiMsg.value = "API Key 未修改，模型也没有变化";
+        return;
+      }
+      const r = await api.aiSaveModel(aiModel.value);
+      if (r.ok) {
+        savedAiModel.value = aiModel.value;
+        aiMsg.value = "模型已更新（原 API Key 保持不变）";
+        aiMsgOk.value = true;
+      } else {
+        aiMsg.value = r.error || "保存失败";
+      }
+      return;
+    }
+    aiMsg.value = "校验中…";
+    const r = await api.aiCheck(key, aiModel.value);
+    if (r.ok) {
+      aiKey.value = "";
+      aiMsg.value = "校验通过，API Key 已加密保存";
+      aiMsgOk.value = true;
+      await loadAi();
+    } else {
+      aiMsg.value = r.error || "校验失败";
+    }
+  } catch (e: any) {
+    aiMsg.value = e?.message || "保存失败";
+  } finally {
+    aiBusy.value = false;
+  }
+}
+
 async function load() {
   busy.value = true;
   try {
@@ -49,11 +114,43 @@ function groups() {
   return g;
 }
 
-onMounted(async () => { await load(); });
+onMounted(async () => { await load(); await loadAi(); });
 </script>
 
 <template>
   <section class="adv">
+    <h2>AI 答题配置</h2>
+    <div class="card ai-card">
+      <div class="ai-head">
+        <h3>DeepSeek API Key</h3>
+        <span class="pill" :class="aiConfigured ? 'on' : 'off'">{{ aiConfigured ? "已配置" : "未配置" }}</span>
+      </div>
+      <p class="help ai-desc">
+        章节测验和作业需要 AI 作答。在这里填写并校验你自己的 DeepSeek API Key；保存后加密存储在数据库，可以随时回来修改。
+      </p>
+      <div class="ai-grid">
+        <label class="ai-field">
+          <span>模型</span>
+          <select v-model="aiModel">
+            <option value="deepseek-chat">DeepSeek Flash（快，便宜）</option>
+            <option value="deepseek-reasoner">DeepSeek V4-Pro（强，慢一些）</option>
+          </select>
+        </label>
+        <label class="ai-field grow">
+          <span>API Key</span>
+          <input v-model="aiKey" type="password" autocomplete="off"
+                 :placeholder="aiConfigured ? `当前已配置：${aiMasked}，留空则保持不变` : 'sk-...'" />
+        </label>
+      </div>
+      <div class="ai-foot">
+        <span class="ai-msg" :class="{ ok: aiMsgOk }">{{ aiMsg }}</span>
+        <button class="primary" :disabled="aiBusy" @click="saveAi">
+          {{ aiBusy ? "校验中…" : (aiConfigured ? "保存修改" : "校验并保存") }}
+        </button>
+      </div>
+      <p class="help">只修改模型时 API Key 留空，直接点保存即可。</p>
+    </div>
+
     <h2>人脸核验（自动通过）</h2>
     <div class="card face-paused" aria-disabled="true">
       <div class="face-head">
@@ -126,6 +223,19 @@ onMounted(async () => { await load(); });
 .bar { display: flex; gap: 10px; justify-content: flex-end; align-items: center; }
 .msg { color: #7fd18b; font-size: 12px; }
 .hint { color: #7f8b9e; font-size: 12px; }
+
+/* ------------------------------------------------------------ AI 答题配置 ---- */
+.ai-head { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
+.ai-head h3 { margin: 0; }
+.pill.on { color: #6fe3a1; background: rgba(70, 192, 122, .12); border: 1px solid rgba(70, 192, 122, .28); }
+.ai-desc { margin: 0 0 12px; line-height: 1.65; }
+.ai-grid { display: flex; gap: 12px; align-items: flex-end; flex-wrap: wrap; }
+.ai-field { display: flex; flex-direction: column; gap: 6px; font-size: 12px; color: var(--muted); min-width: 180px; }
+.ai-field.grow { flex: 1 1 280px; }
+.ai-field select, .ai-field input { width: 100%; }
+.ai-foot { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 12px 0 8px; flex-wrap: wrap; }
+.ai-msg { font-size: 12px; color: #ffb4bd; }
+.ai-msg.ok { color: #7fd18b; }
 
 /* ------------------------------------------------------------ 人脸核验暂停 ---- */
 .face-paused { opacity: .86; border-style: dashed; }

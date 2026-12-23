@@ -2,7 +2,7 @@
 import { computed, onMounted, reactive, ref } from "vue";
 import { api } from "../api";
 
-const emits = defineEmits<{ (e: "started", id: number): void }>();
+const emits = defineEmits<{ (e: "started", id: number): void; (e: "open-advanced"): void }>();
 
 const step = ref(1);
 const allCourses = ref<{ key: string; title: string }[]>([]);
@@ -17,12 +17,6 @@ const isBanned = (m: string) => banned.value.includes(m);
 const busy = ref(false);
 const error = ref("");
 
-const aiOpen = ref(false);
-const apiKey = ref("");
-const model = ref("deepseek-chat");
-const aiMsg = ref("");
-const aiOk = ref(false);
-const needAi = ref(false);
 const aiConfigured = ref(false);
 
 const filtered = computed(() => {
@@ -90,29 +84,16 @@ async function next() {
     if (!flags.video && !flags.document && !flags.quiz && !flags.homework) {
       error.value = "请至少选择要刷的板块"; return;
     }
-    needAi.value = flags.quiz || flags.homework;
-    if (needAi.value && !aiConfigured.value) { aiOpen.value = true; return; }
+    if ((flags.quiz || flags.homework) && !aiConfigured.value) {
+      error.value = "章节测验 / 作业需要 AI，请先到「高级」页面配置并校验 API Key";
+      return;
+    }
     await start();
   }
 }
 
-async function saveKey() {
-  aiMsg.value = "校验中…";
-  try {
-    const r = await api.aiCheck(apiKey.value.trim(), model.value);
-    if (r.ok) {
-      aiOk.value = true;
-      aiConfigured.value = true;
-      aiMsg.value = "校验通过，已保存";
-      setTimeout(async () => { aiOpen.value = false; await start(); }, 500);
-    } else {
-      aiOk.value = false;
-      aiMsg.value = r.error || "校验失败";
-    }
-  } catch (e: any) {
-    aiOk.value = false;
-    aiMsg.value = e.message;
-  }
+function goAdvanced() {
+  emits("open-advanced");
 }
 
 async function start() {
@@ -209,7 +190,11 @@ onMounted(async () => { await loadConfig(); await loadCourses(); });
         有 {{ banned.length }} 个板块已被管理员禁用，取消勾选后才能继续（服务器也会二次校验）。
       </p>
       <p class="hint" v-if="flags.quiz || flags.homework">
-        章节测验 / 作业需要 AI 答题，开始前会检查你的 API Key。
+        <template v-if="aiConfigured">章节测验 / 作业需要 AI 答题，已检测到你的 API Key 已配置（可在「高级」页面修改）。</template>
+        <template v-else>
+          章节测验 / 作业需要 AI 答题，请先到「高级」页面配置 API Key。
+          <button type="button" class="linkBtn" @click="goAdvanced">去高级设置配置</button>
+        </template>
       </p>
       <div class="bar">
         <button @click="step = 1">上一步</button>
@@ -219,28 +204,6 @@ onMounted(async () => { await loadConfig(); await loadCourses(); });
 
     <p v-if="error" class="err">{{ error }}</p>
 
-    <div v-if="aiOpen" class="modal">
-      <div class="dialog">
-        <h3>配置 AI 答题</h3>
-        <p class="hint">用于章节测验 / 作业。接口地址固定为 DeepSeek，只需填你自己的 Key。</p>
-        <label class="field">
-          <span>模型</span>
-          <select v-model="model">
-            <option value="deepseek-chat">DeepSeek Flash（快，便宜）</option>
-            <option value="deepseek-reasoner">DeepSeek V4-Pro（强，慢一些）</option>
-          </select>
-        </label>
-        <label class="field">
-          <span>API Key</span>
-          <input v-model="apiKey" placeholder="sk-..." />
-        </label>
-        <p class="hint">{{ aiMsg }}</p>
-        <div class="bar">
-          <button @click="aiOpen = false">稍后再说</button>
-          <button class="primary" @click="saveKey" :disabled="!apiKey.trim()">校验并保存</button>
-        </div>
-      </div>
-    </div>
   </section>
 </template>
 
@@ -277,9 +240,12 @@ onMounted(async () => { await loadConfig(); await loadCourses(); });
 .bar { display: flex; gap: 10px; justify-content: flex-end; margin-top: 12px; }
 .hint { color: var(--muted); font-size: 12px; }
 .err { color: #ffb4bd; font-size: 13px; }
-.modal { position: fixed; inset: 0; background: rgba(4,6,10,.7); display: grid; place-items: center; }
-.dialog { background: var(--card); border: 1px solid var(--line); border-radius: 16px; padding: 20px; width: 430px; }
-.field { display: grid; gap: 6px; margin: 10px 0; font-size: 13px; }
+.linkBtn {
+  padding: 0 4px; margin: 0 2px; background: transparent; border: none;
+  color: #8fb4ff; text-decoration: underline; text-underline-offset: 3px;
+  font-size: inherit; cursor: pointer; min-height: 0;
+}
+.linkBtn:hover { background: transparent; color: #b7ceff; }
 
 /* ------------------------------------------------------------ 手机断点 ---- */
 @media (max-width: 720px) {

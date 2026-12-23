@@ -307,11 +307,7 @@ onBeforeUnmount(() => {
 
 <template>
   <section v-if="detailId !== null">
-    <div class="row-form">
-      <button @click="detailId = null">← 返回任务列表</button>
-      <span class="hint">正在查看任务 #{{ detailId }}（实时进度/日志）</span>
-    </div>
-    <TaskDetail :task-id="detailId" admin />
+    <TaskDetail :task-id="detailId" admin @back="detailId = null" />
   </section>
 
   <section v-else>

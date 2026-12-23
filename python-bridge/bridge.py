@@ -586,7 +586,7 @@ def main() -> int:
     except Exception as _e:  # noqa: BLE001
         emit(type="log", level="WARN", code="", msg=f"OCR 预热失败（将转人工）: {_e}")
 
-    emit(type="hello", version=version_label())
+    emit(type="hello", version=version_label(), protocolVersion=2)
     for line in sys.stdin:
         line = line.strip()
         if not line:

@@ -16,6 +16,7 @@ interface LogItem {
 }
 
 const props = defineProps<{ taskId: number; admin?: boolean }>();
+const emit = defineEmits<{ (e: "back"): void }>();
 const nameMap: Record<string, string> = { video: "视频", doc: "文档", quiz: "章节测验", hw: "作业" };
 const lanes = reactive<Record<string, any>>({});
 const logs = ref<LogItem[]>([]);
@@ -311,6 +312,7 @@ watch(activeChannel, () => {
         </div>
       </div>
       <div class="task-actions">
+        <button type="button" class="backBtn" @click="emit('back')">← 返回列表</button>
         <button v-if="status === 'RUNNING' || status === 'PENDING'" class="stopBtn" @click="stopTask">停止任务</button>
       </div>
     </div>
@@ -415,19 +417,20 @@ watch(activeChannel, () => {
 
 /* ------------------------------------------------------------ 任务头部 ---- */
 .task-head {
-  display: flex; align-items: flex-start; justify-content: space-between; gap: 16px;
+  display: flex; align-items: center; justify-content: space-between; gap: 16px;
   padding: 18px 20px; border-radius: 16px;
+  height: 116px; min-height: 116px; box-sizing: border-box; overflow: hidden;
   background: linear-gradient(135deg, rgba(23,31,45,.94), rgba(16,22,33,.92));
   border: 1px solid #26344a;
   box-shadow: 0 14px 34px rgba(0,0,0,.22);
 }
-.task-heading { min-width: 0; }
+.task-heading { min-width: 0; height: 100%; display: flex; flex-direction: column; justify-content: center; overflow: hidden; }
 .eyebrow { font-size: 10px; font-weight: 600; letter-spacing: 1.8px; color: #6f86ad; }
 .task-title {
-  margin: 6px 0 10px; padding: 0; font-size: 20px; font-weight: 650;
+  margin: 6px 0 8px; padding: 0; font-size: 20px; font-weight: 650; line-height: 28px;
   color: #eef4ff; display: flex; align-items: center; flex-wrap: wrap; gap: 10px;
 }
-.task-meta { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; font-size: 12px; color: var(--muted); }
+.task-meta { display: flex; align-items: center; flex-wrap: nowrap; gap: 8px; font-size: 12px; color: var(--muted); height: 24px; overflow: hidden; }
 .ws-pill {
   display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px;
   border-radius: 99px; border: 1px solid var(--line); background: rgba(255,255,255,.035);
@@ -441,16 +444,18 @@ watch(activeChannel, () => {
 .ws-pill.closed, .ws-pill.denied { color: #ff9a9a; border-color: rgba(239,91,107,.28); background: rgba(239,91,107,.08); }
 .ws-pill.closed .wsdot, .ws-pill.denied .wsdot { background: #ef5b6b; }
 @keyframes blink { 0%,100% { opacity: 1 } 50% { opacity: .3 } }
-.queueTag { font-size: 12px; padding: 3px 10px; border-radius: 99px; background: #1e2a3d; color: #8fb4ff; border: 1px solid rgba(106,168,255,.22); }
+.queueTag { font-size: 12px; padding: 3px 10px; border-radius: 99px; background: #1e2a3d; color: #8fb4ff; border: 1px solid rgba(106,168,255,.22); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 260px; }
 .reconnect { background: transparent; border: none; padding: 2px 4px; font-size: 12px; color: #ffb86b; cursor: pointer; text-decoration: underline; text-underline-offset: 3px; }
-.task-actions { flex: 0 0 auto; display: flex; align-items: center; gap: 8px; }
+.task-actions { flex: 0 0 auto; display: flex; align-items: center; gap: 8px; min-height: 34px; }
+.backBtn { font-size: 12px; padding: 7px 12px; border-radius: 9px; color: #cfe0ff; background: rgba(255,255,255,.04); border: 1px solid var(--line); white-space: nowrap; }
+.backBtn:hover { background: rgba(255,255,255,.09); border-color: #3a4d68; }
 .stopBtn { font-size: 12px; padding: 7px 14px; border-radius: 9px; border-color: #7a2c2c; color: #ff9a9a; background: rgba(122,44,44,.16); }
 .stopBtn:hover { background: rgba(122,44,44,.32); }
 
 /* 状态徽标（与任务列表一致：运行中绿 / 失败红 / 完成蓝 / 中断黄 / 排队灰） */
 .badge {
   display: inline-flex; align-items: center; gap: 5px;
-  padding: 3px 10px; border-radius: 99px;
+  padding: 3px 10px; border-radius: 99px; min-width: 70px; justify-content: center;
   font-size: 12px; font-weight: 500; white-space: nowrap;
   border: 1px solid transparent;
 }
@@ -472,25 +477,25 @@ watch(activeChannel, () => {
   border: 1px solid #253246; border-radius: 16px; padding: 16px;
   box-shadow: 0 16px 40px rgba(0,0,0,.24);
 }
-.log-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-bottom: 12px; }
+.log-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: nowrap; height: 28px; margin-bottom: 12px; overflow: hidden; }
 .log-title { display: flex; align-items: center; gap: 8px; }
 .log-title-icon { color: #8fb4ff; font-size: 13px; opacity: .9; }
 .log-title h3 { margin: 0; font-size: 15px; color: #edf3ff; letter-spacing: .3px; }
 .log-count { font-size: 11.5px; color: #8fa3c0; padding: 2px 8px; border-radius: 99px; background: rgba(255,255,255,.05); border: 1px solid var(--line); }
-.log-legend { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; font-size: 11px; font-weight: 500; letter-spacing: .2px; }
+.log-legend { display: flex; align-items: center; gap: 10px; flex-wrap: nowrap; font-size: 11px; font-weight: 500; letter-spacing: .2px; overflow: hidden; flex: 0 0 auto; }
 .legend-item { display: inline-flex; align-items: center; gap: 4px; color: var(--lv); opacity: .9; }
 .legend-item i { width: 6px; height: 6px; border-radius: 50%; background: var(--lv); box-shadow: 0 0 6px var(--lv); }
 
 .channel-tabs {
-  display: flex; gap: 5px; overflow-x: auto; padding: 4px; margin-bottom: 10px;
+  display: flex; align-items: center; gap: 5px; overflow-x: auto; overflow-y: hidden; padding: 4px; margin-bottom: 10px; height: 42px; box-sizing: border-box;
   background: rgba(6,10,16,.55); border: 1px solid #1e2a3b; border-radius: 11px;
   scrollbar-width: thin;
 }
 .channel-tab {
   display: inline-flex; align-items: center; gap: 6px; flex: 0 0 auto;
-  padding: 6px 11px; border-radius: 8px; border: 1px solid transparent;
+  padding: 0 11px; height: 32px; border-radius: 8px; border: 1px solid transparent;
   background: transparent; color: #8d9bb0; font-size: 12px; font-weight: 500;
-  white-space: nowrap; min-height: 0;
+  white-space: nowrap; min-height: 0; box-sizing: border-box;
 }
 .channel-tab:hover { background: rgba(255,255,255,.05); color: #dbe6f7; border-color: transparent; }
 .channel-tab .ch-dot { width: 6px; height: 6px; border-radius: 50%; background: currentColor; opacity: .9; }
@@ -505,8 +510,8 @@ watch(activeChannel, () => {
 .log-wrap { position: relative; }
 .log-scroll {
   background: #080c12; border: 1px solid #1b2637; border-radius: 11px;
-  height: 360px; overflow: auto; padding: 6px 0; scroll-behavior: smooth;
-  box-shadow: inset 0 1px 12px rgba(0,0,0,.35);
+  height: 360px; min-height: 360px; max-height: 360px; overflow-y: scroll; overflow-x: hidden; padding: 6px 0; scroll-behavior: smooth;
+  scrollbar-gutter: stable; box-shadow: inset 0 1px 12px rgba(0,0,0,.35);
 }
 .log-scroll::-webkit-scrollbar-thumb { background: #26354b; }
 .log-empty { min-height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; color: #5c6e88; font-size: 12px; padding: 24px; text-align: center; }
@@ -565,15 +570,17 @@ watch(activeChannel, () => {
   .lanes { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 @media (max-width: 720px) {
-  .task-head { padding: 14px; gap: 10px; flex-wrap: wrap; }
-  .task-title { font-size: 18px; margin: 4px 0 8px; }
-  .task-actions { margin-left: auto; }
+  .task-head { padding: 12px 14px; gap: 10px; height: 116px; min-height: 116px; flex-wrap: nowrap; }
+  .task-title { font-size: 18px; line-height: 26px; margin: 4px 0 6px; flex-wrap: nowrap; white-space: nowrap; }
+  .task-actions { margin-left: auto; gap: 6px; }
+  .backBtn, .stopBtn { padding: 6px 9px; font-size: 11.5px; }
+  .queueTag { max-width: 150px; }
   .log-panel { padding: 12px; border-radius: 14px; }
   .log-head { margin-bottom: 10px; }
   .log-legend { gap: 8px; font-size: 10px; }
   .channel-tabs { margin-bottom: 8px; }
-  .channel-tab { padding: 7px 10px; font-size: 11.5px; }
-  .log-scroll { height: 300px; }
+  .channel-tab { padding: 0 10px; height: 32px; font-size: 11.5px; }
+  .log-scroll { height: 300px; min-height: 300px; max-height: 300px; }
   .log-row { grid-template-columns: 52px minmax(0, 1fr); gap: 4px 8px; padding: 7px 9px 7px 8px; margin: 1px 4px; }
   .log-row .log-time { grid-column: 2; grid-row: 1; font-size: 10.5px; }
   .log-row .log-msg { grid-column: 1 / -1; font-size: 12px; }
@@ -585,7 +592,7 @@ watch(activeChannel, () => {
 }
 @media (max-width: 560px) {
   .lanes { grid-template-columns: 1fr; }
-  .log-scroll { height: 260px; }
+  .log-scroll { height: 260px; min-height: 260px; max-height: 260px; }
   .log-legend { display: none; }
 }
 </style>

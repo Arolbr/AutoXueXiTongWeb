@@ -1,6 +1,5 @@
 package com.superstar.web.ws;
 
-import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
 import com.superstar.web.entity.AppUser;
 import com.superstar.web.mapper.AppUserMapper;
 import org.slf4j.Logger;
@@ -24,7 +23,7 @@ import java.util.concurrent.ConcurrentHashMap;
  * 数据仍以 REST 为准，前端收到信号后重新拉一次，
  * 这样不用维护两份真源，也不会把整张表塞进 WebSocket 帧里。
  *
- * 鉴权走握手 query：/ws/admin?token=xxx，非管理员连接直接 4403 拒绝。
+ * 鉴权只接受一次性 ticket：/ws/admin?ticket=xxx（scope=admin），非管理员连接直接 4403 拒绝。
  */
 @Component
 public class AdminSocket extends TextWebSocketHandler {
@@ -77,41 +76,21 @@ public class AdminSocket extends TextWebSocketHandler {
     private AppUser adminOf(WebSocketSession session) {
         try {
             String query = session.getUri() == null ? "" : session.getUri().getQuery();
-            String token = null;
+            String tk = null;
             if (query != null && !query.isBlank()) {
                 for (String kv : query.split("&")) {
                     int i = kv.indexOf('=');
-                    if (i > 0 && "token".equals(kv.substring(0, i))) {
-                        token = URLDecoder.decode(kv.substring(i + 1), StandardCharsets.UTF_8);
+                    if (i > 0 && "ticket".equals(kv.substring(0, i))) {
+                        tk = URLDecoder.decode(kv.substring(i + 1), StandardCharsets.UTF_8);
                     }
                 }
             }
-            // 先看一次性 ticket
-            try {
-                String tk = null;
-                if (query != null && !query.isBlank()) {
-                    for (String kv : query.split("&")) {
-                        int i = kv.indexOf('=');
-                        if (i > 0 && "ticket".equals(kv.substring(0, i))) {
-                            tk = URLDecoder.decode(kv.substring(i + 1), StandardCharsets.UTF_8);
-                        }
-                    }
-                }
-                WsTicketService.Ticket t = tickets.consume(tk);
-                if (t != null) {
-                    AppUser tu = userMapper.selectById(t.userId());
-                    if (tu != null && "admin".equals(t.scope())
-                            && tu.getIsAdmin() != null && tu.getIsAdmin() == 1) return tu;
-                }
-            } catch (Exception ignored) {
-            }
-            if (token == null || token.isBlank()) return null;
-            AppUser u = userMapper.selectOne(new QueryWrapper<AppUser>()
-                    .eq("token", token).or().eq("admin_token", token).last("limit 1"));
-            if (u == null) return null;
-            if (u.getIsAdmin() == null || u.getIsAdmin() != 1) return null;
-            if (u.getBanned() != null && u.getBanned() == 1) return null;
-            return u;
+            WsTicketService.Ticket t = tickets.consume(tk);
+            if (t == null || !"admin".equals(t.scope())) return null;
+            AppUser tu = userMapper.selectById(t.userId());
+            if (tu == null || tu.getIsAdmin() == null || tu.getIsAdmin() != 1) return null;
+            if (tu.getBanned() != null && tu.getBanned() == 1) return null;
+            return tu;
         } catch (Exception e) {
             return null;
         }

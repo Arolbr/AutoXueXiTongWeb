@@ -136,6 +136,8 @@ export const api = {
   saveConfig: (config: any) => req<any>("/api/config", { method: "PUT", body: JSON.stringify(config) }),
   aiCheck: (apiKey: string, model: string) =>
     req<{ ok: boolean; error?: string }>("/api/ai/check", { method: "POST", body: JSON.stringify({ apiKey, model }) }),
+  aiSaveModel: (model: string) =>
+    req<{ ok: boolean; error?: string }>("/api/ai/model", { method: "POST", body: JSON.stringify({ model }) }),
 
   login: (username: string, password: string, mode: "user" | "admin" = "user", device = "") =>
     req<{ loginId: string }>("/api/auth/login", { method: "POST", body: JSON.stringify({ username, password, mode, device }) }),

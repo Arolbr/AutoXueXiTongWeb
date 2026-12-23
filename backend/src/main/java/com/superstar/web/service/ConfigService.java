@@ -119,6 +119,14 @@ public class ConfigService {
         save(account, cfg);
     }
 
+    /** 只修改已配置用户的模型，保留数据库里的加密 API Key（不要求用户重新输入 Key）。 */
+    public void saveAiModel(String account, String model) {
+        ObjectNode cfg = (ObjectNode) get(account);
+        ObjectNode ai = cfg.has("ai") ? (ObjectNode) cfg.get("ai") : cfg.putObject("ai");
+        ai.put("model", model);
+        save(account, cfg);
+    }
+
     public boolean hasAiKey(String account) {
         return !get(account).path("ai").path("api_key").asText("").isBlank();
     }

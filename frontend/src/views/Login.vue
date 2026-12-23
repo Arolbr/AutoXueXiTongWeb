@@ -54,7 +54,8 @@ function startPoll() {
       const st = await api.loginStatus(loginId, admin.value ? "admin" : "user", deviceId());
       if (st && (st.ok || st.error)) {
         stopPoll();
-        await onEvent({ type: "login", ok: !!st.ok, error: st.error });
+        // 轮询拿到的 st 已经是完整结果（ok=true 时带 token/name），直接复用，别再请求第二次
+        await onEvent({ type: "login", ok: !!st.ok, error: st.error, preverified: st });
       }
     } catch {
       /* 还在跑，继续等 */
@@ -438,7 +439,9 @@ async function onEvent(evt: any) {
       return;
     }
     const mode = admin.value ? "admin" : "user";
-    const st = await api.loginStatus(loginId, mode, deviceId());
+    // WS 通知走这里时需要再查一次状态；轮询兜底已经带回完整结果时直接使用，避免多打一次 /status
+    let st = evt.preverified;
+    if (!st) st = await api.loginStatus(loginId, mode, deviceId());
     if (!st?.ok || !st.token) {
       const msg = friendly(st?.error || "登录状态异常");
       if (method.value === "sms") smsError.value = msg;

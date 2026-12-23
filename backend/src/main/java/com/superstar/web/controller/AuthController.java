@@ -24,12 +24,16 @@ public class AuthController {
 
     private final LoginService loginService;
     private final AppUserMapper userMapper;
+    private final com.superstar.web.service.CookieVault cookieVault;
     private final ObjectMapper json = new ObjectMapper();
 
-    public AuthController(LoginService loginService, AppUserMapper userMapper, com.superstar.web.service.SettingsService settingsService) {
+    public AuthController(LoginService loginService, AppUserMapper userMapper,
+                          com.superstar.web.service.SettingsService settingsService,
+                          com.superstar.web.service.CookieVault cookieVault) {
         this.loginService = loginService;
         this.userMapper = userMapper;
         this.settingsService = settingsService;
+        this.cookieVault = cookieVault;
     }
 
     @PostMapping("/login")
@@ -47,8 +51,7 @@ public class AuthController {
             throw new org.springframework.web.server.ResponseStatusException(
                     org.springframework.http.HttpStatus.FORBIDDEN, "该账号已被管理员封禁");
         }
-        setDeviceKeyFrom(body.get("device"));
-        String id = loginService.start(username, body.getOrDefault("password", ""));
+        String id = loginService.start(username, body.getOrDefault("password", ""), clientIp());
         return Map.of("loginId", id);
     }
 
@@ -76,8 +79,7 @@ public class AuthController {
             throw new org.springframework.web.server.ResponseStatusException(
                     org.springframework.http.HttpStatus.FORBIDDEN, "该账号已被管理员封禁");
         }
-        setDeviceKeyFrom(body.get("device"));
-        return Map.of("loginId", loginService.startSms(phone));
+        return Map.of("loginId", loginService.startSms(phone, clientIp()));
     }
 
     @PostMapping("/sms/send")
@@ -87,6 +89,7 @@ public class AuthController {
             throw new org.springframework.web.server.ResponseStatusException(
                     org.springframework.http.HttpStatus.BAD_REQUEST, "登录会话不存在，请重新获取验证码");
         }
+        loginService.checkSmsRate(id);
         return Map.of("ok", loginService.sendSms(id, body.getOrDefault("validate", "")));
     }
 
@@ -107,13 +110,12 @@ public class AuthController {
             throw new org.springframework.web.server.ResponseStatusException(
                     org.springframework.http.HttpStatus.FORBIDDEN, "管理员登录仅支持账号密码");
         }
-        setDeviceKeyFrom(body == null ? null : body.get("device"));
-        return Map.of("loginId", loginService.startQr());
+        return Map.of("loginId", loginService.startQr(clientIp()));
     }
 
     @PostMapping("/cancel")
     public Map<String, Object> cancel(@RequestBody Map<String, String> body) {
-        loginService.close(body.getOrDefault("loginId", ""));
+        loginService.cancel(body.getOrDefault("loginId", ""));
         return Map.of("ok", true);
     }
 
@@ -151,17 +153,16 @@ public class AuthController {
                     return json.createObjectNode().put("ok", false).put("error", "该账号已被管理员封禁");
                 }
             }
-            setDeviceKeyFrom(body.get("device"));
-            String token = upsert(res, "admin".equals(mode));
+            String token = upsert(res, "admin".equals(mode), resolveDeviceKey(body.get("device")));
             ((ObjectNode) res).put("token", token);
-            loginService.remember(id, res);   // 先记结果，再关会话：前端重复查询不会 404
+            loginService.remember(id, res, method);   // 先记结果和登录方式，再关会话：前端重复查询不会 404
             loginService.close(id);
         }
         return res;
     }
 
-    /** 从请求体/请求头取设备标识。 */
-    private void setDeviceKeyFrom(String fromBody) {
+    /** 每个请求各自解析设备标识，绝不放进单例 Controller 的成员变量（避免并发登录串号）。 */
+    private String resolveDeviceKey(String fromBody) {
         String dev = fromBody;
         if (dev == null || dev.isBlank()) {
             try {
@@ -170,15 +171,23 @@ public class AuthController {
             } catch (Exception ignored) {
             }
         }
-        deviceKey = (dev == null || dev.isBlank()) ? "unknown" : dev.trim();
+        return (dev == null || dev.isBlank()) ? "unknown" : dev.trim();
     }
 
-    /** userId:mode:device -> token，保证同设备反复取状态拿到同一个 token */
-    private static final java.util.Map<String, String> DEVICE_TOKENS = new java.util.concurrent.ConcurrentHashMap<>();
+    /** 取当前请求来源 IP（不信任客户端伪造的 X-Forwarded-For，反向代理场景由容器 remoteAddr 决定）。 */
+    private String clientIp() {
+        try {
+            jakarta.servlet.http.HttpServletRequest req = (jakarta.servlet.http.HttpServletRequest)
+                    org.springframework.web.context.request.RequestContextHolder.currentRequestAttributes()
+                            .resolveReference("request");
+            String ip = req.getRemoteAddr();
+            return ip == null || ip.isBlank() ? "unknown" : ip;
+        } catch (Exception e) {
+            return "unknown";
+        }
+    }
 
-    private String deviceKey = "unknown";
-
-    private String upsert(JsonNode res, boolean adminMode) throws Exception {
+    private String upsert(JsonNode res, boolean adminMode, String deviceKey) throws Exception {
         String username = res.path("username").asText("");
         if (username.isBlank()) username = res.path("name").asText("");
         AppUser u = userMapper.selectOne(new QueryWrapper<AppUser>().eq("cx_username", username));
@@ -201,7 +210,8 @@ public class AuthController {
         }
         u.setCxName(res.path("name").asText(""));
         u.setCxUid(res.path("uid").asText(""));
-        u.setCxCookies(json.writeValueAsString(res.path("cookies")));
+        JsonNode cookies = res.path("cookies");
+        u.setCxCookies(cookieVault.seal(cookies.isObject() ? cookies.toString() : "{}"));
         // ---- token 规则（最终版）----
         // 1) 同设备 / 设备未知 / 首次带设备 → 一律复用已有 token（怎么刷新都不换）
         // 2) 只有"换了一台设备"才生成新 token，让旧设备失效

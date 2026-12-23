@@ -64,13 +64,9 @@ public class SecretCipher {
             }
             return b;
         }
-        try {
-            return databaseMaterial();
-        } catch (Exception e) {
-            // 数据库暂时不可用时保持服务可启动：退回旧文件逻辑；数据库恢复后下次启动会自动迁移
-            log.warn("数据库加密主密钥不可用，临时退回 data/secret.key: {}", e.toString());
-            return fileFallbackMaterial();
-        }
+        // 没有外部主密钥时，数据库里的 sys_secret 就是唯一权威密钥。
+        // 数据库不可用 / 密钥损坏时直接失败，绝不能悄悄生成临时密钥继续跑（否则旧密文会被当成“未配置”甚至被覆盖）。
+        return databaseMaterial();
     }
 
     /** 主密钥优先从 MySQL sys_secret 读取；没有则收编旧 data/secret.key，或生成新密钥后再读回权威值。 */
@@ -133,24 +129,6 @@ public class SecretCipher {
             return (b != null && b.length == 32) ? b : null;
         } catch (Exception e) {
             return null;
-        }
-    }
-
-    /** 数据库不可用时的兜底：沿用旧版 data/secret.key，避免整个服务起不来。 */
-    private static byte[] fileFallbackMaterial() {
-        try {
-            byte[] existing = readFileKey();
-            if (existing != null) return existing;
-            Path f = Path.of("data", "secret.key");
-            Files.createDirectories(f.getParent());
-            byte[] fresh = new byte[32];
-            new SecureRandom().nextBytes(fresh);
-            Files.writeString(f, Base64.getEncoder().encodeToString(fresh), StandardCharsets.UTF_8);
-            return fresh;
-        } catch (Exception e) {
-            byte[] fallback = new byte[32];
-            new SecureRandom().nextBytes(fallback);
-            return fallback;
         }
     }
 

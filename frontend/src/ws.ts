@@ -29,12 +29,12 @@ export type LiveState = "connecting" | "live" | "off";
 export type AdminLiveState = LiveState;
 
 /**
- * 带 token 的长期通道：断线自动重连（指数退避，最长 15s）。
- * 管理端用它收「数据变了」，用户端用它收「你被封了」。
+ * 带一次性 ticket 的长期通道：断线自动重连（指数退避，最长 15s）。
+ * 用户端用它收「数据变了 / 你被封了」。URL 里只放一次性 ticket，绝不放长期 token。
  */
 function openChannel(
   path: string,
-  token: string,
+  scope: "user" | "admin",
   onEvent: (e: any) => void,
   onState?: (s: LiveState) => void
 ): () => void {
@@ -44,11 +44,19 @@ function openChannel(
   let openedAt = 0;
   let timer: number | undefined;
 
-  const open = () => {
+  const open = async () => {
     if (closed) return;
     onState?.("connecting");
+    let t = "";
+    try {
+      t = await wsTicket({ scope });
+    } catch {
+      if (!closed) onState?.("denied");
+      return;
+    }
+    if (closed) return;
     const proto = location.protocol === "https:" ? "wss" : "ws";
-    ws = new WebSocket(`${proto}://${location.host}${path}?token=${encodeURIComponent(token)}`);
+    ws = new WebSocket(`${proto}://${location.host}${path}?ticket=${encodeURIComponent(t)}`);
     ws.onopen = () => { retry = 0; onState?.("live"); };
     ws.onmessage = (e) => { try { onEvent(JSON.parse(e.data)); } catch { /* ignore */ } };
     ws.onclose = (e) => {
@@ -91,7 +99,8 @@ export function connectUser(
   onState?: (s: LiveState) => void
 ): () => void {
   // 注意：这条通道还会推 {"type":"change"}，不能把所有消息都当封禁
-  return openChannel("/ws/user", token, onEvent, onState);
+  void token;   // 保持旧调用签名兼容；实际用当前 token 走 /api/ws/ticket 换一次性票据
+  return openChannel("/ws/user", "user", onEvent, onState);
 }
 
 export type WsState = "connecting" | "open" | "closed" | "denied";

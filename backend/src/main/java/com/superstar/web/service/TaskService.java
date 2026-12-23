@@ -1,6 +1,7 @@
 package com.superstar.web.service;
 
 import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
+import com.baomidou.mybatisplus.core.conditions.update.UpdateWrapper;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.superstar.web.entity.TaskEntity;
@@ -29,8 +30,10 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.SynchronousQueue;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -74,22 +77,38 @@ public class TaskService {
     private final com.superstar.web.ws.UserSocket userSocket;
     private final IniBuilder iniBuilder;
     private final com.superstar.web.ws.AdminSocket admin;
+    private final CookieVault cookieVault;
     private final org.springframework.transaction.support.TransactionTemplate txTemplate;
 
     /**
-     * 调度状态全部在当前 JVM 内存里（running / admitted / QUEUE_LOCK）。
-     * 当前阶段只支持单实例部署；不要把同一个数据库同时挂到多个 Spring Boot 实例上。
-     * 多实例调度需要后续把并发槽与进程归属迁到 Redis / 数据库租约。
+     * 调度状态全部在当前 JVM 内存里（runtimes / schedLock），当前阶段只支持单实例部署；
+     * 多实例需要后续引入数据库/Redis 任务租约 + executionId/fencing token。
+     *
+     * 线程模型：
+     *   - 调度线程（单线程）：定时/被唤醒时扫描 PENDING，按优先级抢占空槽并把任务交给执行池；
+     *     不再为每个排队任务创建一个睡眠轮询的线程。
+     *   - 执行池（有界，最多 20 个线程）：每个 RUNNING 任务一个线程；实际并发数还受 poolSize 限制。
      */
-    private final ExecutorService pool = Executors.newCachedThreadPool();
-    private static final Object QUEUE_LOCK = new Object();
+    private static final int MAX_TASK_WORKERS = 20;
+    private final ThreadPoolExecutor execPool = new ThreadPoolExecutor(
+            1, MAX_TASK_WORKERS, 60L, TimeUnit.SECONDS, new SynchronousQueue<>(),
+            r -> {
+                Thread t = new Thread(r, "task-exec");
+                t.setDaemon(true);
+                return t;
+            },
+            new ThreadPoolExecutor.AbortPolicy());
+    private final java.util.concurrent.ScheduledExecutorService scheduler =
+            Executors.newSingleThreadScheduledExecutor(r -> {
+                Thread t = new Thread(r, "task-scheduler");
+                t.setDaemon(true);
+                return t;
+            });
+    /** 已领取（RUNNING/正在启动）的任务生命周期对象；size 即当前占用的并发槽数量 */
+    private final Map<Long, TaskRuntime> runtimes = new ConcurrentHashMap<>();
+    /** 串行化「领取 PENDING 任务 -> 落库 RUNNING」与「stop 落库 STOPPED」的竞态窗口 */
+    private final Object schedLock = new Object();
     private final Map<Long, Process> running = new ConcurrentHashMap<>();
-    /**
-     * 已排队放行、但 Python 进程可能还没起来的任务。
-     * 并发上限必须按它算：只看 running.size() 的话，几个任务会同时看到「还有空位」全部放行，
-     * poolSize=2 也能一次跑起五六个。
-     */
-    private final java.util.Set<Long> admitted = ConcurrentHashMap.newKeySet();
     private final Map<Long, BufferedWriter> stdins = new ConcurrentHashMap<>();
     /** 本轮出现过 scan（人脸/扫码）事件的任务 */
     private final java.util.Set<Long> scanSeen = ConcurrentHashMap.newKeySet();
@@ -105,6 +124,7 @@ public class TaskService {
                        com.superstar.web.mapper.AppUserMapper userMapperRef,
                        ConfigService configService, SettingsService settingsService, ProgressCache progressCache, com.superstar.web.ws.UserSocket userSocket, IniBuilder iniBuilder,
                        com.superstar.web.ws.AdminSocket admin,
+                       CookieVault cookieVault,
                        org.springframework.transaction.PlatformTransactionManager txManager) {
         this.taskMapper = taskMapper;
         this.eventMapper = eventMapper;
@@ -116,6 +136,7 @@ public class TaskService {
         this.userSocket = userSocket;
         this.iniBuilder = iniBuilder;
         this.admin = admin;
+        this.cookieVault = cookieVault;
         this.txTemplate = new org.springframework.transaction.support.TransactionTemplate(txManager);
     }
 
@@ -125,6 +146,49 @@ public class TaskService {
 
 
     /** 调 bridge 的 progress 命令，返回该课剩余任务点。 */
+    /**
+     * 在独立读取线程里消费桥接进程 stdout，主线程只做带截止时间的 poll：
+     * readLine() 本身是阻塞的，超时后不能再靠外层 while 判断，否则 Python 不输出时线程会永远卡住。
+     */
+    private JsonNode waitForBridgeEvent(Process proc, long timeoutMs,
+                                        java.util.function.Predicate<String> match) throws Exception {
+        java.util.concurrent.BlockingQueue<String> lines = new java.util.concurrent.LinkedBlockingQueue<>();
+        Thread reader = new Thread(() -> {
+            try (BufferedReader br = new BufferedReader(new InputStreamReader(
+                    proc.getInputStream(), StandardCharsets.UTF_8))) {
+                String l;
+                while ((l = br.readLine()) != null) lines.offer(l);
+            } catch (Exception ignored) {
+            } finally {
+                lines.offer("__EOF__");
+            }
+        }, "bridge-reader-" + proc.pid());
+        reader.setDaemon(true);
+        reader.start();
+        long deadline = System.currentTimeMillis() + timeoutMs;
+        while (true) {
+            long remain = deadline - System.currentTimeMillis();
+            if (remain <= 0) {
+                try { proc.destroyForcibly(); } catch (Exception ignored) { }
+                log.warn("桥接进程 {} 响应超时（{}ms），已强制结束", proc.pid(), timeoutMs);
+                return null;
+            }
+            String line = lines.poll(remain, TimeUnit.MILLISECONDS);
+            if (line == null) {
+                try { proc.destroyForcibly(); } catch (Exception ignored) { }
+                log.warn("桥接进程 {} 响应超时（{}ms），已强制结束", proc.pid(), timeoutMs);
+                return null;
+            }
+            if ("__EOF__".equals(line)) return null;
+            if (match.test(line)) {
+                try {
+                    return json.readTree(line);
+                } catch (Exception ignored) {
+                }
+            }
+        }
+    }
+
     /** 检查某用户的 cookie 是否还有效（代开任务前用）。 */
     public boolean checkCookie(com.superstar.web.entity.AppUser user) {
         try {
@@ -133,7 +197,7 @@ public class TaskService {
             java.nio.file.Path f = dir.resolve("cookies-" + user.getId() + ".json");
             var root = json.createObjectNode();
             root.put("_username", user.getCxUsername());
-            root.set("cookies", json.readTree(user.getCxCookies() == null ? "{}" : user.getCxCookies()));
+            root.set("cookies", cookieVault.open(user.getCxCookies()));
             java.nio.file.Files.writeString(f, root.toString());
 
             com.fasterxml.jackson.databind.node.ObjectNode cfg =
@@ -157,16 +221,10 @@ public class TaskService {
             w.write("\n");
             w.flush();
 
-            long deadline = System.currentTimeMillis() + 60_000;
-            try (var r = new BufferedReader(new java.io.InputStreamReader(
-                    proc.getInputStream(), java.nio.charset.StandardCharsets.UTF_8))) {
-                String line;
-                while (System.currentTimeMillis() < deadline && (line = r.readLine()) != null) {
-                    if (line.contains("\"check\"") && line.contains("\"type\"")) {
-                        var node = json.readTree(line);
-                        return node.path("ok").asBoolean(false);
-                    }
-                }
+            try {
+                JsonNode node = waitForBridgeEvent(proc, 60_000,
+                        line -> line.contains("\"check\"") && line.contains("\"type\""));
+                return node != null && node.path("ok").asBoolean(false);
             } finally {
                 proc.destroyForcibly();
             }
@@ -199,7 +257,7 @@ public class TaskService {
             java.nio.file.Path f = dir.resolve("cookies-" + user.getId() + ".json");
             var root = json.createObjectNode();
             root.put("_username", user.getCxUsername());
-            root.set("cookies", json.readTree(user.getCxCookies() == null ? "{}" : user.getCxCookies()));
+            root.set("cookies", cookieVault.open(user.getCxCookies()));
             java.nio.file.Files.writeString(f, root.toString());
 
             com.fasterxml.jackson.databind.node.ObjectNode cfg =
@@ -226,23 +284,18 @@ public class TaskService {
                     "cmd", "progress", "courseKey", courseKey, "config", ini)));
             w.write("\n");
             w.flush();
-            StringBuilder seen = new StringBuilder();
-            try (var r = new BufferedReader(new java.io.InputStreamReader(
-                    proc.getInputStream(), java.nio.charset.StandardCharsets.UTF_8))) {
-                String line;
-                while ((line = r.readLine()) != null) {
-                    if (seen.length() < 400) seen.append(line).append(" | ");
-                    if (line.contains("\"progress\"") && line.contains("\"type\"")) {   // 兼容 {"type": "progress"} 的空格写法
-                        var node = json.readTree(line);
-                        try {
-                            // 只缓存成功结果：失败（如 cookie 过期）下次要重新试
-                            if (node.path("ok").asBoolean(false)) {
-                                progressCache.put(user.getId(), courseKey, node.toString());
-                            }
-                        } catch (Exception ignored) {
+            try {
+                JsonNode node = waitForBridgeEvent(proc, 60_000,
+                        line -> line.contains("\"progress\"") && line.contains("\"type\""));
+                if (node != null) {
+                    try {
+                        // 只缓存成功结果：失败（如 cookie 过期）下次要重新试
+                        if (node.path("ok").asBoolean(false)) {
+                            progressCache.put(user.getId(), courseKey, node.toString());
                         }
-                        return node;
+                    } catch (Exception ignored) {
                     }
+                    return node;
                 }
             } finally {
                 proc.destroyForcibly();
@@ -557,7 +610,15 @@ public class TaskService {
     @PostConstruct
     public void init() {
         poolSize = Math.max(1, settingsService.getInt("pool_size", poolSize));
-        log.info("任务线程池上限 {}（每个任务会拉起一个独立 Python 进程）", poolSize);
+        // 单线程调度器：定时兜底 + 事件唤醒（create/stop/任务结束/调优先级/调并发都会主动唤醒）
+        scheduler.scheduleWithFixedDelay(() -> {
+            try {
+                dispatch();
+            } catch (Exception e) {
+                log.warn("调度扫描异常: {}", e.toString());
+            }
+        }, 0, 500, TimeUnit.MILLISECONDS);
+        log.info("任务调度器已启动：全局并发上限 {}（每个运行中任务一个独立 Python 进程）", poolSize);
     }
 
     /** 同时占用中的任务数（PENDING + RUNNING）。 */
@@ -598,7 +659,7 @@ public class TaskService {
             if (t.getUserId() != null) userSocket.signal(t.getUserId(), "tasks");
         } catch (Exception ignored) {
         }
-        pool.submit(() -> runTask(t.getId()));
+        wakeScheduler();
         return t;
     }
 
@@ -622,8 +683,8 @@ public class TaskService {
     private void putSeqForBroadcast() { }
 
     public int runningCount() {
-        // 用 admitted：正在占着并发槽的任务（含刚放行、进程还在启动中的）
-        return admitted.size();
+        // 用 runtimes：正在占着并发槽的任务（含刚领取、进程还在启动中的）
+        return runtimes.size();
     }
 
     public int getPoolSize() {
@@ -632,9 +693,7 @@ public class TaskService {
 
     public void setPoolSize(int size) {
         this.poolSize = Math.max(1, Math.min(20, size));
-        synchronized (QUEUE_LOCK) {
-            QUEUE_LOCK.notifyAll();
-        }
+        wakeScheduler();
         try {
             settingsService.put("pool_size", String.valueOf(this.poolSize));
         } catch (Exception ignored) {
@@ -690,9 +749,7 @@ public class TaskService {
             if (t.getUserId() != null) userSocket.signal(t.getUserId(), "tasks");
         } catch (Exception ignored) {
         }
-        synchronized (QUEUE_LOCK) {
-            QUEUE_LOCK.notifyAll();
-        }
+        wakeScheduler();
         admin.signal("queue");
         return true;
     }
@@ -724,9 +781,7 @@ public class TaskService {
         }
         taskMapper.updateById(a);
         taskMapper.updateById(b);
-        synchronized (QUEUE_LOCK) {
-            QUEUE_LOCK.notifyAll();
-        }
+        wakeScheduler();
         admin.signal("queue");
         return true;
     }
@@ -747,14 +802,19 @@ public class TaskService {
     }
 
     public boolean deleteTask(Long taskId) {
-        TaskEntity t = taskMapper.selectById(taskId);
-        if (t == null) return false;
-        if ("RUNNING".equals(t.getStatus())) {
-            throw new org.springframework.web.server.ResponseStatusException(
-                    org.springframework.http.HttpStatus.BAD_REQUEST, "任务正在运行，请先停止再删除");
+        TaskEntity t;
+        boolean gone;
+        synchronized (schedLock) {
+            t = taskMapper.selectById(taskId);
+            if (t == null) return false;
+            if ("RUNNING".equals(t.getStatus()) || runtimes.containsKey(taskId)) {
+                throw new org.springframework.web.server.ResponseStatusException(
+                        org.springframework.http.HttpStatus.BAD_REQUEST, "任务正在运行，请先停止再删除");
+            }
+            // 和调度器领取任务互斥：避免刚被领取（甚至已提交执行池）的 PENDING 任务被直接删掉
+            eventMapper.delete(new QueryWrapper<TaskEvent>().eq("task_id", taskId));
+            gone = taskMapper.deleteById(taskId) > 0;
         }
-        eventMapper.delete(new QueryWrapper<TaskEvent>().eq("task_id", taskId));
-        boolean gone = taskMapper.deleteById(taskId) > 0;
         try {   // 删除推送
             admin.signal("queue");
             if (t.getUserId() != null) userSocket.signal(t.getUserId(), "tasks");
@@ -777,81 +837,110 @@ public class TaskService {
     }
 
     public void stop(Long taskId) {
-        Process p = running.get(taskId);
-        // 先把状态落成 STOPPED：不然这一条会一直算在“并发占用”里，导致后续 429
-        try {
-            TaskEntity t = taskMapper.selectById(taskId);
-            if (t != null && ("RUNNING".equals(t.getStatus()) || "PENDING".equals(t.getStatus()))) {
-                t.setStatus("STOPPED");
-                t.setFinishedAt(java.time.LocalDateTime.now());
-                taskMapper.updateById(t);
+        TaskRuntime rt;
+        synchronized (schedLock) {
+            // 和调度器领取任务使用同一把锁：先落库 STOPPED，再取消已登记的运行对象。
+            // 若调度器已把任务标成 RUNNING，它一定已经把 TaskRuntime 放进 runtimes，不会被漏掉。
+            try {
+                taskMapper.update(null, new UpdateWrapper<TaskEntity>()
+                        .eq("id", taskId)
+                        .in("status", List.of("PENDING", "RUNNING"))
+                        .set("status", "STOPPED")
+                        .set("finished_at", LocalDateTime.now()));
+            } catch (Exception e) {
+                log.warn("停止任务 {} 更新状态失败: {}", taskId, e.toString());
             }
+            rt = runtimes.get(taskId);
+        }
+        if (rt != null) rt.cancel();   // 与 startIfActive 同锁：启动前取消就不会启动，启动后取消立刻杀进程树
+        admin.signal("queue");
+        wakeScheduler();
+    }
+
+    // ------------------------------------------------------------ 调度 ----
+    /** 唤醒单线程调度器（只投递一个调度任务，不创建等待线程）。 */
+    private void wakeScheduler() {
+        try {
+            scheduler.execute(() -> {
+                try {
+                    dispatch();
+                } catch (Exception e) {
+                    log.warn("调度异常: {}", e.toString());
+                }
+            });
         } catch (Exception ignored) {
         }
-        if (p != null) {
-            try {
-                BufferedWriter w = new BufferedWriter(new OutputStreamWriter(p.getOutputStream(), StandardCharsets.UTF_8));
-                w.write("{\"cmd\":\"stop\"}\n");
-                w.flush();
-            } catch (Exception ignored) {
-            }
-            killTree(p);
-        }
-        admin.signal("queue");
     }
 
-    // ------------------------------------------------------------ 执行 ----
     /**
-     * 排队：优先级大的先跑；同优先级按 id 先后。
-     * 用轮询 + 全局锁实现，不引入额外调度框架。
+     * 单线程调度核心：只有这里领取 PENDING 任务并占用并发槽。
+     * 等待中的任务只存在数据库里，不再为每个任务创建一个 sleep 轮询线程。
      */
-    /**
-     * 等待调度资格。
-     * @return true = 已占住 admitted 并发槽并落库 RUNNING；false = 任务被停止/删除或线程被中断，绝不能继续启动进程
-     */
-    private boolean awaitTurn(Long taskId) {
-        final Object lock = QUEUE_LOCK;
-        while (true) {
-            synchronized (lock) {
-                TaskEntity me = taskMapper.selectById(taskId);
-                if (me == null || !"PENDING".equals(me.getStatus())) return false;
-                int myPriority = me.getPriority() == null ? 0 : me.getPriority();
-                java.util.List<TaskEntity> waiting = taskMapper.selectList(
-                        new QueryWrapper<TaskEntity>().eq("status", "PENDING"));
-                boolean ahead = waiting.stream().anyMatch(t -> {
-                    if (t.getId().equals(taskId)) return false;
-                    int p = t.getPriority() == null ? 0 : t.getPriority();
-                    return p > myPriority || (p == myPriority && t.getId() < taskId);
-                });
-                boolean free = admitted.size() < poolSize;
-                if (!ahead && free) {
-                    admitted.add(taskId);       // 先占位，再落状态，避免并发绕过上限
-                    me.setStatus("RUNNING");
+    private void dispatch() {
+        synchronized (schedLock) {
+            int limit = Math.max(1, Math.min(MAX_TASK_WORKERS, poolSize));
+            int free = limit - runtimes.size();
+            if (free <= 0) return;
+            List<TaskEntity> waiting;
+            try {
+                waiting = taskMapper.selectList(new QueryWrapper<TaskEntity>()
+                        .eq("status", "PENDING").orderByDesc("priority").orderByAsc("id"));
+            } catch (Exception e) {
+                log.debug("调度查询队列失败: {}", e.toString());
+                return;
+            }
+            for (TaskEntity t : waiting) {
+                if (free <= 0) break;
+                Long id = t.getId();
+                if (id == null || runtimes.containsKey(id)) continue;
+                TaskRuntime rt = new TaskRuntime(id, this::killTree);
+                runtimes.put(id, rt);   // 先登记并发槽，stop 才能看到并取消
+                boolean claimed = false;
+                try {
+                    claimed = taskMapper.update(null, new UpdateWrapper<TaskEntity>()
+                            .eq("id", id).eq("status", "PENDING").set("status", "RUNNING")) > 0;
+                } catch (Exception e) {
+                    log.warn("领取任务 {} 失败: {}", id, e.toString());
+                }
+                if (!claimed) {
+                    runtimes.remove(id, rt);
+                    continue;
+                }
+                try {
+                    execPool.execute(() -> executeTask(id, rt));
+                    free--;
+                } catch (Exception e) {
+                    runtimes.remove(id, rt);
+                    log.warn("提交任务 {} 到执行池失败: {}", id, e.toString());
                     try {
-                        taskMapper.updateById(me);
-                    } catch (RuntimeException e) {
-                        admitted.remove(taskId); // 落库失败就释放槽位，避免永久占位
-                        throw e;
+                        taskMapper.update(null, new UpdateWrapper<TaskEntity>()
+                                .eq("id", id).eq("status", "RUNNING")
+                                .set("status", "FAILED")
+                                .set("error_msg", "调度线程池繁忙: " + e.getMessage())
+                                .set("finished_at", LocalDateTime.now()));
+                    } catch (Exception ignored) {
                     }
-                    return true;
+                    socket.broadcast(id, "{\"type\":\"status\",\"status\":\"FAILED\"}");
+                    admin.signal("queue");
                 }
             }
-            try {
-                Thread.sleep(800);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                return false;
-            }
         }
     }
 
-    private void runTask(Long taskId) {
-        TaskEntity task = taskMapper.selectById(taskId);
-        if (task == null) return;
-        if (!awaitTurn(taskId)) return;      // 被停止/删除或线程被中断：没有拿到并发资格，不能启动子进程
-        task = taskMapper.selectById(taskId);
+    /** 真正执行一个已领取的任务；进程启动与停止之间的竞态由 TaskRuntime 原子控制。 */
+    private void executeTask(Long taskId, TaskRuntime rt) {
+        TaskEntity task;
+        try {
+            task = taskMapper.selectById(taskId);
+        } catch (Exception e) {
+            log.warn("读取已领取任务 {} 失败: {}", taskId, e.toString());
+            runtimes.remove(taskId, rt);
+            wakeScheduler();
+            return;
+        }
         if (task == null || !"RUNNING".equals(task.getStatus())) {
-            admitted.remove(taskId);         // awaitTurn 后、启动前被 stop/删除：释放刚占的槽位
+            runtimes.remove(taskId, rt);
+            wakeScheduler();
             return;
         }
         socket.broadcast(taskId, "{\"type\":\"status\",\"status\":\"RUNNING\"}");
@@ -859,6 +948,8 @@ public class TaskService {
 
         boolean captcha = false;
         Process procRef = null;
+        Integer exitCode = null;
+        String failure = null;
         try {
             String cfg = task.getConfigText() == null ? "" : task.getConfigText();
             // 库里存的是脱敏 ini（api_key 为空），真正执行前用当前账号的 Key 回填
@@ -874,7 +965,7 @@ public class TaskService {
                         java.nio.file.Path f = dir.resolve("cookies-" + u2.getId() + ".json");
                         var root = json.createObjectNode();
                         root.put("_username", u2.getCxUsername());
-                        root.set("cookies", json.readTree(u2.getCxCookies()));
+                        root.set("cookies", cookieVault.open(u2.getCxCookies()));
                         java.nio.file.Files.writeString(f, root.toString());
                         String cookiePath = f.toAbsolutePath().toString().replace("\\", "/");
                         cfg = cfg.replaceAll("(?m)^cookie_file =.*$", "cookie_file = " + cookiePath);
@@ -890,26 +981,41 @@ public class TaskService {
                     java.nio.file.Path.of(superstarHome).toAbsolutePath().toString());
             String profileTag = "chrome-profile-" + taskId + "-" + System.currentTimeMillis();
             pb.environment().put("SUPERSTAR_PROFILE", profileTag);
-            // 人脸：该用户自己的 y4m，没有就不设（走人工）
-            if (faceAutoEnabled) try {
-                com.superstar.web.entity.AppUser fu = userMapperRef.selectById(task.getUserId());
-                if (fu != null && fu.getFaceY4m() != null && !fu.getFaceY4m().isBlank()) {
-                    pb.environment().put("SUPERSTAR_FACE_Y4M", fu.getFaceY4m());
-                    try {   // 同目录的 <账号>.jpg 用作接口提交
-                        java.nio.file.Path p = java.nio.file.Path.of(fu.getFaceY4m());
-                        String base = p.getFileName().toString().replaceAll("\\.y4m$", ".jpg");
-                        java.nio.file.Path jpg = p.resolveSibling(base);
-                        if (java.nio.file.Files.exists(jpg)) {
-                            pb.environment().put("SUPERSTAR_FACE_JPG", jpg.toString());
+            // 人脸：只有明确开启 face-auto-enabled 时才注入；当前默认暂停自动核验
+            if (faceAutoEnabled) {
+                try {
+                    com.superstar.web.entity.AppUser fu = userMapperRef.selectById(task.getUserId());
+                    if (fu != null && fu.getFaceY4m() != null && !fu.getFaceY4m().isBlank()) {
+                        pb.environment().put("SUPERSTAR_FACE_Y4M", fu.getFaceY4m());
+                        try {   // 同目录的 <账号>.jpg 用作接口提交
+                            java.nio.file.Path p = java.nio.file.Path.of(fu.getFaceY4m());
+                            String base = p.getFileName().toString().replaceAll("\\.y4m$", ".jpg");
+                            java.nio.file.Path jpg = p.resolveSibling(base);
+                            if (java.nio.file.Files.exists(jpg)) {
+                                pb.environment().put("SUPERSTAR_FACE_JPG", jpg.toString());
+                            }
+                        } catch (Exception ignored) {
                         }
-                    } catch (Exception ignored) {
                     }
+                } catch (Exception ignored) {
                 }
-            } catch (Exception ignored) {
             }
             pb.redirectErrorStream(false);
-            Process proc = pb.start();
+            final ProcessBuilder pbFinal = pb;
+            // 关键：取消检查 + pb.start() + 登记 process 在 TaskRuntime 同一把锁内完成。
+            // 如果用户在启动前点了停止，这里直接返回 null，绝不会再拉起 Python。
+            Process proc = rt.startIfActive(pbFinal::start);
+            if (proc == null) {
+                return;
+            }
             procRef = proc;
+            running.put(taskId, proc);
+            try {
+                // 只更新 pid，不用旧的 task 实体回写 status（避免覆盖并发写入的 STOPPED）
+                taskMapper.update(null, new UpdateWrapper<TaskEntity>()
+                        .eq("id", taskId).set("pid", proc.pid()));
+            } catch (Exception ignored) {
+            }
             // stderr 必须由独立线程持续读走：第三方库/告警写满管道缓冲区会阻塞 Python，表现为整个任务卡死。
             // 只写 Java 日志（debug），不混入 stdout 的 JSONL 业务事件流。
             final Long errTaskId = taskId;
@@ -932,15 +1038,13 @@ public class TaskService {
             }, "task-stderr-" + taskId);
             stderrDrainer.setDaemon(true);
             stderrDrainer.start();
-            running.put(taskId, proc);
-            task.setPid(proc.pid());
-            taskMapper.updateById(task);
 
             BufferedWriter stdin = new BufferedWriter(new OutputStreamWriter(proc.getOutputStream(), StandardCharsets.UTF_8));
+            stdins.put(taskId, stdin);
+            if (rt.isCancelled()) return;
             stdin.write(json.writeValueAsString(Map.of("cmd", "start", "config", cfg)));
             stdin.write("\n");
             stdin.flush();
-            stdins.put(taskId, stdin);
 
             AtomicInteger seq = new AtomicInteger();
             try (BufferedReader out = new BufferedReader(new InputStreamReader(proc.getInputStream(), StandardCharsets.UTF_8))) {
@@ -956,26 +1060,18 @@ public class TaskService {
                     }
                 }
             }
-            int code = proc.waitFor();
-            // 状态可能已由 task 事件写成 FAILED/DONE；别用退出码覆盖
-            TaskEntity latest0 = taskMapper.selectById(taskId);
-            if (latest0 != null && ("DONE".equals(latest0.getStatus())
-                    || "FAILED".equals(latest0.getStatus())
-                    || "STOPPED".equals(latest0.getStatus()))) {
-                task.setStatus(latest0.getStatus());
-            } else {
-                task.setStatus(code == 0 ? "DONE" : "FAILED");
-            }
+            exitCode = proc.waitFor();
         } catch (Exception e) {
-            log.warn("任务 {} 异常: {}", taskId, e.toString());
-            task.setStatus("FAILED");
-            task.setErrorMsg(e.toString());
+            if (!rt.isCancelled()) {
+                log.warn("任务 {} 异常: {}", taskId, e.toString());
+                failure = e.toString();
+            }
         } finally {
             // 异常退出时 bridge 可能还在跑：先结束本任务的 bridge 进程，再清理它名下的受管 Chrome
             if (procRef != null && procRef.isAlive()) {
                 killTree(procRef);
                 try {
-                    procRef.waitFor(5, java.util.concurrent.TimeUnit.SECONDS);
+                    procRef.waitFor(5, TimeUnit.SECONDS);
                 } catch (Exception ignored) {
                 }
             }
@@ -996,25 +1092,65 @@ public class TaskService {
                 }
             } catch (Exception ignored) {
             }
-            admitted.remove(taskId);
-            task.setFinishedAt(LocalDateTime.now());
-            // 用户主动停止的：DB 里已经是 STOPPED，别用退出码把它改回 FAILED
+
+            boolean cancelled = rt.isCancelled();
+            TaskEntity latest = null;
             try {
-                TaskEntity latest = taskMapper.selectById(taskId);
-                if (latest != null && "STOPPED".equals(latest.getStatus())) {
-                    task.setStatus("STOPPED");
-                    if (task.getErrorMsg() == null || task.getErrorMsg().isBlank()) {
-                        task.setErrorMsg("用户手动停止");
-                    }
-                }
+                latest = taskMapper.selectById(taskId);
             } catch (Exception ignored) {
             }
-            taskMapper.updateById(task);
-            socket.broadcast(taskId, "{\"type\":\"status\",\"status\":\"" + task.getStatus() + "\"}");
+            String finalStatus;
+            if (cancelled || (latest != null && "STOPPED".equals(latest.getStatus()))) {
+                finalStatus = "STOPPED";
+            } else if (latest != null && ("DONE".equals(latest.getStatus()) || "FAILED".equals(latest.getStatus()))) {
+                finalStatus = latest.getStatus();       // Python 的 task 事件已经落过最终状态
+            } else if (failure != null) {
+                finalStatus = "FAILED";
+            } else if (procRef == null) {
+                finalStatus = "FAILED";
+                failure = "任务未能启动";
+            } else {
+                finalStatus = (exitCode != null && exitCode == 0) ? "DONE" : "FAILED";
+                if ("FAILED".equals(finalStatus) && (failure == null || failure.isBlank())) {
+                    failure = "Python 进程异常退出（exit=" + exitCode + "）";
+                }
+            }
+            String errorMsg = task.getErrorMsg();
+            if ("STOPPED".equals(finalStatus)) {
+                if (errorMsg == null || errorMsg.isBlank()) errorMsg = "用户手动停止";
+            } else if ("FAILED".equals(finalStatus) && failure != null && !failure.isBlank()) {
+                errorMsg = failure;
+            }
+            UpdateWrapper<TaskEntity> finish = new UpdateWrapper<TaskEntity>()
+                    .eq("id", taskId)
+                    .set("status", finalStatus)
+                    .set("finished_at", LocalDateTime.now());
+            if (errorMsg != null && !errorMsg.isBlank()) finish.set("error_msg", errorMsg);
+            if (!"STOPPED".equals(finalStatus)) finish.ne("status", "STOPPED");
+            int updated = 0;
+            try {
+                updated = taskMapper.update(null, finish);
+            } catch (Exception e) {
+                log.warn("任务 {} 写入最终状态失败: {}", taskId, e.toString());
+            }
+            if (updated == 0) {
+                try {
+                    TaskEntity cur = taskMapper.selectById(taskId);
+                    if (cur != null && "STOPPED".equals(cur.getStatus())) {
+                        finalStatus = "STOPPED";
+                    }
+                } catch (Exception ignored) {
+                }
+            }
+            task.setStatus(finalStatus);
+            if (errorMsg != null && !errorMsg.isBlank()) task.setErrorMsg(errorMsg);
+            runtimes.remove(taskId, rt);
+            socket.broadcast(taskId, "{\"type\":\"status\",\"status\":\"" + finalStatus + "\"}");
             admin.signal("queue");
+            wakeScheduler();
 
-            // 人脸/扫码导致的失败：自动重试
-            boolean faceFail = scanSeen.remove(taskId) && "FAILED".equals(task.getStatus()) && !captcha;
+            // 人脸/扫码导致的失败：自动重试（其他失败不自动重试）
+            boolean faceFail = scanSeen.remove(taskId) && "FAILED".equals(finalStatus) && !captcha;
             int used = task.getRetryCount() == null ? 0 : task.getRetryCount();
             if (faceFail && used < autoRetryFace) {
                 final Long oldId = taskId;
@@ -1035,7 +1171,7 @@ public class TaskService {
                     } catch (Exception e) {
                         log.warn("自动重试失败: {}", e.toString());
                     }
-                }, retryDelay, java.util.concurrent.TimeUnit.SECONDS);
+                }, retryDelay, TimeUnit.SECONDS);
             }
         }
     }
@@ -1137,25 +1273,32 @@ public class TaskService {
         log.info("启动清理：已回收遗留的 Chrome 进程，删除 {} 个过期 profile 目录", removed);
     }
 
-    /** 启动时清理僵尸任务：进程不在了却还是 RUNNING/PENDING 的，置为 STOPPED。 */
+    /**
+     * 启动时清理上一轮残留状态：
+     * - PENDING 任务保留排队状态，交给调度器重新领取（不再因为“没有 PID”被误杀成 STOPPED）；
+     * - RUNNING 任务属于上一个 JVM 的执行轮次，单实例模式下没有可靠归属信息，统一置为 STOPPED，
+     *   不凭裸 PID 判断存活（PID 可能被系统复用），避免误认成自己的进程继续运行。
+     */
     @jakarta.annotation.PostConstruct
     public void reapStale() {
         try {
-            java.util.List<TaskEntity> list = taskMapper.selectList(
-                    new QueryWrapper<TaskEntity>().in("status", java.util.List.of("RUNNING", "PENDING")));
-            int n = 0;
-            for (TaskEntity t : list) {
-                boolean alive = t.getPid() != null
-                        && ProcessHandle.of(t.getPid()).map(ProcessHandle::isAlive).orElse(false);
-                if (!alive) {
-                    t.setStatus("STOPPED");
-                    t.setFinishedAt(java.time.LocalDateTime.now());
-                    t.setErrorMsg("进程已退出，启动时自动回收");
-                    taskMapper.updateById(t);
-                    n++;
-                }
+            java.util.List<TaskEntity> runningList = taskMapper.selectList(
+                    new QueryWrapper<TaskEntity>().eq("status", "RUNNING"));
+            int stopped = 0;
+            for (TaskEntity t : runningList) {
+                TaskEntity patch = new TaskEntity();
+                patch.setId(t.getId());
+                patch.setStatus("STOPPED");
+                patch.setFinishedAt(java.time.LocalDateTime.now());
+                patch.setErrorMsg("服务重启，运行中的任务已中断（旧执行轮次不再恢复）");
+                taskMapper.updateById(patch);
+                socket.broadcast(t.getId(), "{\"type\":\"status\",\"status\":\"STOPPED\"}");
+                stopped++;
             }
-            if (n > 0) log.info("启动清理：{} 个僵尸任务已置为 STOPPED", n);
+            long pending = taskMapper.selectCount(new QueryWrapper<TaskEntity>().eq("status", "PENDING"));
+            if (stopped > 0) log.info("启动恢复：{} 个上次 RUNNING 的任务已置为 STOPPED", stopped);
+            if (pending > 0) log.info("启动恢复：{} 个 PENDING 任务保留排队，等待调度器领取", pending);
+            wakeScheduler();
         } catch (Exception e) {
             log.debug("启动清理失败: {}", e.toString());
         }
@@ -1163,7 +1306,16 @@ public class TaskService {
 
     @PreDestroy
     public void shutdown() {
+        try {
+            scheduler.shutdownNow();
+        } catch (Exception ignored) {
+        }
+        try {
+            retryPool.shutdownNow();
+        } catch (Exception ignored) {
+        }
+        runtimes.values().forEach(TaskRuntime::cancel);
         running.values().forEach(this::killTree);
-        pool.shutdownNow();
+        execPool.shutdownNow();
     }
 }

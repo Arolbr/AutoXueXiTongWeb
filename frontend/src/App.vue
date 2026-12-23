@@ -327,9 +327,11 @@ onBeforeUnmount(() => {
     <QuoteBar v-if="isMobile" class="mobileQuote" />
 
     <main class="with-tabbar">
-      <Wizard v-if="tab === 'wizard'" @started="(id: number) => { detailId = id; tab = 'tasks'; }" />
+      <Wizard v-if="tab === 'wizard'"
+              @started="(id: number) => { detailId = id; tab = 'tasks'; }"
+              @open-advanced="tab = 'advanced'; detailId = null" />
       <template v-else-if="tab === 'tasks'">
-        <TaskDetail v-if="detailId !== null" :task-id="detailId" />
+        <TaskDetail v-if="detailId !== null" :task-id="detailId" @back="detailId = null" />
         <TaskList v-else @open="(id: number) => (detailId = id)" />
       </template>
       <Advanced v-else-if="tab === 'advanced'" />

@@ -63,4 +63,19 @@ public class AiController {
             return json.createObjectNode().put("ok", false).put("error", "网络异常: " + e.getMessage());
         }
     }
+
+    /** 修改模型但保留已加密保存的 Key（Key 留空保存时使用）。 */
+    @PostMapping("/model")
+    public JsonNode saveModel(@RequestBody Map<String, String> body, HttpServletRequest req) {
+        AppUser u = (AppUser) req.getAttribute("appUser");
+        String model = body.getOrDefault("model", "deepseek-chat").trim();
+        if (!"deepseek-chat".equals(model) && !"deepseek-reasoner".equals(model)) {
+            return json.createObjectNode().put("ok", false).put("error", "不支持的模型");
+        }
+        if (!configService.hasAiKey(u.getCxUsername())) {
+            return json.createObjectNode().put("ok", false).put("error", "请先填写并校验 API Key");
+        }
+        configService.saveAiModel(u.getCxUsername(), model);
+        return json.createObjectNode().put("ok", true);
+    }
 }

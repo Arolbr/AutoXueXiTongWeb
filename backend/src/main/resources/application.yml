@@ -44,6 +44,13 @@ superstar:
   # 人脸自动核验已暂停：false 时用户高级页入口禁用，任务不会注入人脸视频/照片。
   # 如以后需要恢复，设为 true（并同时恢复前端入口）。
   face-auto-enabled: ${SUPERSTAR_FACE_AUTO_ENABLED:false}
+  # 登录接口资源保护（未登录接口会拉起 Python 子进程）
+  login-max-total: 20           # 全局最大同时进行中的登录会话
+  login-max-per-ip: 4           # 单 IP 最大并发登录会话
+  login-rate-per-minute: 12     # 单 IP 每分钟最多发起多少次登录
+  # WebSocket 跨域来源白名单（逗号分隔的 Origin 模式）；同源连接始终自动允许。
+  # 例如给独立前端域名/开发端口放行：SUPERSTAR_WS_ORIGINS=https://app.example.com,http://localhost:[*]
+  ws-allowed-origin-patterns: ${SUPERSTAR_WS_ORIGINS:http://localhost:[*],http://127.0.0.1:[*],https://localhost:[*],https://127.0.0.1:[*],https://*.ngrok-free.dev,https://*.ngrok-free.app,https://*.ngrok.app,https://*.ngrok.io}
   auto-retry-face: 2             # 人脸/扫码失败最多自动重试几次
   auto-retry-delay-seconds: 20   # 重试前等多久
   # [ai] api_key 落库加密用的密钥（Base64 的 32 字节，可用 openssl rand -base64 32 生成）。

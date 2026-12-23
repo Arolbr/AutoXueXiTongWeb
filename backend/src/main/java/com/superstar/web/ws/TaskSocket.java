@@ -54,7 +54,7 @@ public class TaskSocket extends TextWebSocketHandler {
             close(session, FORBIDDEN);
             return;
         }
-        AppUser u = userOf(session);
+        AppUser u = userOf(session, taskId);
         if (u == null) {
             log.warn("WS-AUTH 失败：ticket/token 无效 task={}", taskId);
             close(session, UNAUTHORIZED);
@@ -122,19 +122,10 @@ public class TaskSocket extends TextWebSocketHandler {
         }
     }
 
-    private AppUser userOf(WebSocketSession session) {
+    private AppUser userOf(WebSocketSession session, Long taskId) {
         try {
             String query = session.getUri() == null ? "" : session.getUri().getQuery();
-            String token = null;
-            if (query != null && !query.isBlank()) {
-                for (String kv : query.split("&")) {
-                    int i = kv.indexOf('=');
-                    if (i > 0 && "token".equals(kv.substring(0, i))) {
-                        token = URLDecoder.decode(kv.substring(i + 1), StandardCharsets.UTF_8);
-                    }
-                }
-            }
-            // 一次性 ticket 优先（前端用 /api/ws/ticket 换取，URL 不暴露长期 token）
+            // 只接受一次性 ticket（scope 必须为 task，且 taskId 必须与路径一致）
             String tk = null;
             if (query != null && !query.isBlank()) {
                 for (String kv : query.split("&")) {
@@ -145,18 +136,11 @@ public class TaskSocket extends TextWebSocketHandler {
                 }
             }
             WsTicketService.Ticket t = tickets.consume(tk);
-            if (t != null) {
-                AppUser tu = userMapper.selectById(t.userId());
-                if (tu != null && (tu.getBanned() == null || tu.getBanned() != 1)) {
-                    return tu;
-                }
-            }
-
-            if (token == null || token.isBlank()) return null;
-            AppUser u = userMapper.selectOne(new QueryWrapper<AppUser>().eq("token", token).last("limit 1"));
-            if (u == null) return null;
-            if (u.getBanned() != null && u.getBanned() == 1) return null;
-            return u;
+            if (t == null || !"task".equals(t.scope())) return null;
+            if (t.taskId() == null || !t.taskId().equals(taskId)) return null;
+            AppUser tu = userMapper.selectById(t.userId());
+            if (tu == null || (tu.getBanned() != null && tu.getBanned() == 1)) return null;
+            return tu;
         } catch (Exception e) {
             return null;
         }

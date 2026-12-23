@@ -157,15 +157,18 @@ public class AdminController {
         return Map.of("ok", true, "banFlags", u.getBanFlags() == null ? "" : u.getBanFlags());
     }
 
-    /** 查看某人完整 AI 配置（含完整 Key，仅管理员）。 */
+    /** 查看某人的 AI 配置（仅管理员；Key 只返回掩码，绝不返回完整明文）。 */
     @GetMapping("/users/{id}/config")
     public JsonNode userConfig(@PathVariable Long id, HttpServletRequest req) {
         admin(req);
         AppUser u = userMapper.selectById(id);
         if (u == null) throw new ResponseStatusException(HttpStatus.NOT_FOUND, "用户不存在");
+        Map<String, Object> view = configService.view(u.getCxUsername());
         ObjectNode out = json.createObjectNode();
         out.put("account", u.getCxUsername());
-        out.set("config", configService.get(u.getCxUsername()));
+        out.set("config", json.valueToTree(view.get("config")));
+        out.put("aiConfigured", Boolean.TRUE.equals(view.get("aiConfigured")));
+        out.put("aiKeyMasked", String.valueOf(view.getOrDefault("aiKeyMasked", "")));
         return out;
     }
 

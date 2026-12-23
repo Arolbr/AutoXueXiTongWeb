@@ -22,6 +22,11 @@ import java.util.Map;
 public class CourseService {
 
     private final ObjectMapper json = new ObjectMapper();
+    private final CookieVault cookieVault;
+
+    public CourseService(CookieVault cookieVault) {
+        this.cookieVault = cookieVault;
+    }
 
     @Value("${superstar.python}")
     private String python;
@@ -37,7 +42,7 @@ public class CourseService {
         java.nio.file.Path cookie = dir.resolve("cookies-" + user.getId() + ".json");
         var root = json.createObjectNode();
         root.put("_username", user.getCxUsername());
-        root.set("cookies", json.readTree(user.getCxCookies() == null ? "{}" : user.getCxCookies()));
+        root.set("cookies", cookieVault.open(user.getCxCookies()));
         java.nio.file.Files.writeString(cookie, root.toString());
 
         java.util.List<String> lines = new java.util.ArrayList<>();
@@ -69,7 +74,7 @@ public class CourseService {
         Path cookie = dir.resolve("cookies-" + user.getId() + ".json");
         var root = json.createObjectNode();
         root.put("_username", user.getCxUsername());
-        root.set("cookies", json.readTree(user.getCxCookies() == null ? "{}" : user.getCxCookies()));
+        root.set("cookies", cookieVault.open(user.getCxCookies()));
         Files.writeString(cookie, root.toString());
 
         ProcessBuilder pb = new ProcessBuilder(python, "-X", "utf8", bridge);
