@@ -39,6 +39,9 @@ public class LoginService {
         public Process proc;
         public BufferedWriter stdin;
         public volatile JsonNode result;
+        /** password / sms / qr */
+        public volatile String method = "password";
+        public volatile long startedAt = System.currentTimeMillis();
         /** 结束时间（毫秒）。>0 表示这次登录已经出结果，可以被清理器回收。 */
         public volatile long finishedAt;
         /** 最后一行原始输出（非 JSON 或异常时用于定位） */
@@ -70,12 +73,35 @@ public class LoginService {
                 if (s.finishedAt == 0 && !s.proc.isAlive()) {
                     s.finishedAt = now;
                 }
+                // 扩展登录等用户输入可能挂很久：15 分钟没完成就回收，避免僵尸进程堆积
+                if (s.finishedAt == 0 && now - s.startedAt > 900_000L) {
+                    try { s.proc.destroyForcibly(); } catch (Exception ignored) {}
+                    s.finishedAt = now;
+                    ObjectNode err = json.createObjectNode();
+                    err.put("ok", false).put("error", "登录会话超时，请重新获取验证码或刷新二维码");
+                    s.result = err;
+                    socket.broadcast(e.getKey(), err.toString());
+                }
                 return false;
             });
         }, 1, 1, java.util.concurrent.TimeUnit.MINUTES);
     }
 
     public String start(String username, String password) throws Exception {
+        return spawn("password", Map.of("cmd", "login", "username", username, "password", password));
+    }
+
+    /** 手机验证码登录：先拉起独立 Python 会话进程（保持 JSESSIONID），再等前端发码/填码。 */
+    public String startSms(String phone) throws Exception {
+        return spawn("sms", Map.of("cmd", "login_sms_start", "phone", phone));
+    }
+
+    /** 扫码登录：拉起独立 Python 会话进程，二维码图片与扫码状态通过登录 WS 推送。 */
+    public String startQr() throws Exception {
+        return spawn("qr", Map.of("cmd", "qr_login"));
+    }
+
+    private String spawn(String method, Map<String, Object> command) throws Exception {
         String id = UUID.randomUUID().toString().replace("-", "");
         // 相对路径一律按程序运行目录解析，并把子进程 stderr 并入 stdout，失败时能看见原因
         java.io.File base = new java.io.File(System.getProperty("user.dir"));
@@ -92,9 +118,9 @@ public class LoginService {
         Process p = pb.start();
         Session s = new Session();
         s.proc = p;
+        s.method = method;
         s.stdin = new BufferedWriter(new OutputStreamWriter(p.getOutputStream(), StandardCharsets.UTF_8));
-        s.stdin.write(json.writeValueAsString(Map.of("cmd", "login",
-                "username", username, "password", password)));
+        s.stdin.write(json.writeValueAsString(command));
         s.stdin.write("\n");
         s.stdin.flush();
         sessions.put(id, s);
@@ -117,12 +143,14 @@ public class LoginService {
                     continue;
                 }
                 String type = node.path("type").asText("");
-                if ("captcha".equals(type)) {
-                    socket.broadcast(id, node.toString());
-                } else if ("login".equals(type)) {
+                if ("login".equals(type)) {
                     s.result = node;
                     socket.broadcast(id, node.toString());
                     return;
+                }
+                // captcha / sms_ready / sms / sms_verify / qr / qr_status 等交互事件全部转给前端
+                if (!"hello".equals(type) && !"log".equals(type)) {
+                    socket.broadcast(id, node.toString());
                 }
             }
         } catch (Exception ignored) {
@@ -141,16 +169,34 @@ public class LoginService {
     }
 
     public boolean sendCaptcha(String id, String value) {
+        return sendCommand(id, Map.of("cmd", "captcha", "value", value));
+    }
+
+    public boolean sendSms(String id, String validate) {
+        return sendCommand(id, Map.of("cmd", "sms_send", "validate", validate == null ? "" : validate));
+    }
+
+    public boolean verifySms(String id, String code) {
+        return sendCommand(id, Map.of("cmd", "sms_verify", "code", code == null ? "" : code));
+    }
+
+    private boolean sendCommand(String id, Map<String, ?> command) {
         Session s = sessions.get(id);
         if (s == null) return false;
         try {
-            s.stdin.write(json.writeValueAsString(Map.of("cmd", "captcha", "value", value)));
+            s.stdin.write(json.writeValueAsString(command));
             s.stdin.write("\n");
             s.stdin.flush();
             return true;
         } catch (Exception e) {
             return false;
         }
+    }
+
+    /** 当前登录会话的方式；会话不存在返回 null。管理员入口只允许 password。 */
+    public String methodOf(String id) {
+        Session s = sessions.get(id);
+        return s == null ? null : s.method;
     }
 
     /** 登录成功后的结果缓存：会话被 close 后，前端再查一次也能拿到（避免"会话不存在"） */

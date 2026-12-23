@@ -58,13 +58,101 @@ public class AuthController {
                                                       body.getOrDefault("value", "")));
     }
 
+    // ------------------------------------------------------------ 手机验证码登录（仅普通用户） ----
+    @PostMapping("/sms/start")
+    public Map<String, Object> smsStart(@RequestBody Map<String, String> body) throws Exception {
+        if ("admin".equals(body.get("mode"))) {
+            throw new org.springframework.web.server.ResponseStatusException(
+                    org.springframework.http.HttpStatus.FORBIDDEN, "管理员登录仅支持账号密码");
+        }
+        String phone = body.getOrDefault("phone", "").trim();
+        if (!phone.matches("^1\\d{10}$")) {
+            throw new org.springframework.web.server.ResponseStatusException(
+                    org.springframework.http.HttpStatus.BAD_REQUEST, "请输入正确的 11 位手机号");
+        }
+        AppUser existing = userMapper.selectOne(
+                new QueryWrapper<AppUser>().eq("cx_username", phone).last("limit 1"));
+        if (existing != null && existing.getBanned() != null && existing.getBanned() == 1) {
+            throw new org.springframework.web.server.ResponseStatusException(
+                    org.springframework.http.HttpStatus.FORBIDDEN, "该账号已被管理员封禁");
+        }
+        setDeviceKeyFrom(body.get("device"));
+        return Map.of("loginId", loginService.startSms(phone));
+    }
+
+    @PostMapping("/sms/send")
+    public Map<String, Object> smsSend(@RequestBody Map<String, String> body) {
+        String id = body.getOrDefault("loginId", "");
+        if (id.isBlank()) {
+            throw new org.springframework.web.server.ResponseStatusException(
+                    org.springframework.http.HttpStatus.BAD_REQUEST, "登录会话不存在，请重新获取验证码");
+        }
+        return Map.of("ok", loginService.sendSms(id, body.getOrDefault("validate", "")));
+    }
+
+    @PostMapping("/sms/verify")
+    public Map<String, Object> smsVerify(@RequestBody Map<String, String> body) {
+        String id = body.getOrDefault("loginId", "");
+        if (id.isBlank()) {
+            throw new org.springframework.web.server.ResponseStatusException(
+                    org.springframework.http.HttpStatus.BAD_REQUEST, "登录会话不存在，请重新获取验证码");
+        }
+        return Map.of("ok", loginService.verifySms(id, body.getOrDefault("code", "")));
+    }
+
+    // ------------------------------------------------------------ 扫码登录（仅普通用户） ----
+    @PostMapping("/qr/start")
+    public Map<String, Object> qrStart(@RequestBody(required = false) Map<String, String> body) throws Exception {
+        if (body != null && "admin".equals(body.get("mode"))) {
+            throw new org.springframework.web.server.ResponseStatusException(
+                    org.springframework.http.HttpStatus.FORBIDDEN, "管理员登录仅支持账号密码");
+        }
+        setDeviceKeyFrom(body == null ? null : body.get("device"));
+        return Map.of("loginId", loginService.startQr());
+    }
+
+    @PostMapping("/cancel")
+    public Map<String, Object> cancel(@RequestBody Map<String, String> body) {
+        loginService.close(body.getOrDefault("loginId", ""));
+        return Map.of("ok", true);
+    }
+
     @PostMapping("/status")
     public JsonNode status(@RequestBody Map<String, String> body) throws Exception {
         String id = body.getOrDefault("loginId", "");
+        String mode = body.getOrDefault("mode", "user");
+        // 管理员登录入口只允许账号密码方式，防止用验证码/扫码会话换取管理员 token
+        String method = loginService.methodOf(id);
+        if ("admin".equals(mode) && method != null && !"password".equals(method)) {
+            return json.createObjectNode().put("ok", false).put("error", "管理员登录仅支持账号密码");
+        }
         JsonNode res = loginService.status(id);
         if (res.path("ok").asBoolean(false)) {
+            // 扫码登录拿到的是 Chaoxing uid，没有手机号：优先按已有账号的 cx_uid 找回 cx_username
+            String uname = res.path("username").asText("").trim();
+            if (uname.isBlank()) {
+                String uid = res.path("uid").asText("").trim();
+                AppUser byUid = uid.isBlank() ? null : userMapper.selectOne(
+                        new QueryWrapper<AppUser>().eq("cx_uid", uid).last("limit 1"));
+                if (byUid != null) {
+                    uname = byUid.getCxUsername();
+                } else if (!uid.isBlank()) {
+                    uname = "qr_" + uid;
+                }
+                if (res instanceof ObjectNode && !uname.isBlank()) {
+                    ((ObjectNode) res).put("username", uname);
+                }
+            }
+            if (!uname.isBlank()) {
+                AppUser existing = userMapper.selectOne(
+                        new QueryWrapper<AppUser>().eq("cx_username", uname).last("limit 1"));
+                if (existing != null && existing.getBanned() != null && existing.getBanned() == 1) {
+                    loginService.close(id);
+                    return json.createObjectNode().put("ok", false).put("error", "该账号已被管理员封禁");
+                }
+            }
             setDeviceKeyFrom(body.get("device"));
-        String token = upsert(res, "admin".equals(body.get("mode")));
+            String token = upsert(res, "admin".equals(mode));
             ((ObjectNode) res).put("token", token);
             loginService.remember(id, res);   // 先记结果，再关会话：前端重复查询不会 404
             loginService.close(id);

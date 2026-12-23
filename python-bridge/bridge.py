@@ -337,6 +337,160 @@ def do_login(username: str, password: str) -> None:
              code=getattr(exc, "code", "E1002"))
 
 
+# ---------------------------------------------------------------- 扩展登录：验证码 / 扫码 ----
+_SMS_STATE: dict = {"ex": None, "ready": threading.Event()}
+
+
+def _new_extra_login(phone: str = ""):
+    """为一次扩展登录创建独立配置与会话（cookie 文件放临时目录，不碰本地缓存）。"""
+    from superstar.config import Config
+    from superstar.extra_login import ExtraLogin
+
+    try:
+        cfg = load(None)
+    except Exception:  # noqa: BLE001
+        cfg = Config()
+    cfg.account.username = phone
+    cfg.account.password = ""
+    cfg.account.captcha_mode = "auto"
+    cfg.storage.cookie_file = Path(tempfile.mkdtemp(prefix="ss-login-")) / "cookies.json"
+    set_prompt_hook(_captcha_hook)
+    return ExtraLogin(cfg), cfg
+
+
+def do_sms_init(phone: str) -> None:
+    """打开学习通验证码登录页，建立 JSESSIONID/route 会话。"""
+    _SMS_STATE["ready"].clear()
+    _SMS_STATE["ex"] = None
+    try:
+        ex, _cfg = _new_extra_login(phone)
+        ok = ex.sms_init(phone)
+        if not ok:
+            emit(type="sms_ready", ok=False, error="无法打开学习通验证码登录页，请稍后重试")
+            emit(type="login", ok=False, error="登录失败: 无法连接学习通验证码登录页", code="E1002")
+            return
+        _SMS_STATE["ex"] = ex
+        _SMS_STATE["ready"].set()
+        emit(type="sms_ready", ok=True, phone=phone)
+        emit(type="log", level="INFO", code="", msg=f"验证码登录会话已就绪：{phone}")
+    except BaseException as exc:  # noqa: BLE001
+        import traceback
+
+        _SMS_STATE["ready"].set()
+        tb = traceback.format_exc().strip().splitlines()
+        emit(type="sms_ready", ok=False, error=_login_error_text(exc))
+        emit(type="login", ok=False, error=_login_error_text(exc),
+             detail=" | ".join(tb[-3:])[:400], code=getattr(exc, "code", "E1002"))
+
+
+def do_sms_send(validate: str) -> None:
+    """转发官方 /num/phonecode 发码请求（validate 由前端学习通官方验证组件产生）。"""
+    try:
+        if not _SMS_STATE["ready"].wait(20) or _SMS_STATE["ex"] is None:
+            emit(type="sms", ok=False, message="登录会话尚未就绪，请重新点击「获取验证码」")
+            return
+        res = _SMS_STATE["ex"].sms_send(validate)
+        emit(type="sms", ok=bool(res.get("ok")), message=str(res.get("message") or ""))
+    except BaseException as exc:  # noqa: BLE001
+        emit(type="sms", ok=False, message=_login_error_text(exc))
+
+
+def do_sms_verify(code: str) -> None:
+    """提交短信验证码登录；验证码错误时保留会话供用户重试。"""
+    try:
+        if not _SMS_STATE["ready"].wait(20) or _SMS_STATE["ex"] is None:
+            emit(type="sms_verify", ok=False, message="登录会话已失效，请返回重新获取验证码")
+            return
+        ex = _SMS_STATE["ex"]
+        res = ex.sms_verify(code)
+        if res.get("ok"):
+            emit(type="login", ok=True,
+                 name=res.get("name") or ex.phone,
+                 username=res.get("username") or ex.phone,
+                 uid=res.get("uid") or "",
+                 cookies=res.get("cookies") or {})
+        elif res.get("fatal"):
+            emit(type="login", ok=False, error="登录失败: " + str(res.get("message") or "验证码登录失败"),
+                 code="E1002")
+        else:
+            emit(type="sms_verify", ok=False, message=str(res.get("message") or "验证码错误或已过期"))
+    except BaseException as exc:  # noqa: BLE001
+        emit(type="login", ok=False, error=_login_error_text(exc), code="E1002")
+
+
+def do_qr_login() -> None:
+    """扫码登录：推送官方二维码图片 → 轮询 getauthstatus/v2 → 成功后回传 cookies。"""
+    import time as _t
+
+    try:
+        ex, _cfg = _new_extra_login("")
+        qr = ex.qr_start()
+        if not qr.get("ok"):
+            emit(type="login", ok=False, error="登录失败: " + str(qr.get("message") or "获取二维码失败"),
+                 code="E1002")
+            return
+        emit(type="qr", ok=True, image=qr.get("image") or "", mime=qr.get("mime") or "image/png",
+             tip=qr.get("tip") or "请使用学习通 APP 扫码登录")
+        emit(type="log", level="INFO", code="", msg="扫码登录：等待使用学习通 APP 扫码…")
+        started = _t.time()
+        last_state = ""
+        while _t.time() - started < 240:
+            _t.sleep(2.2)
+            data = ex.qr_poll()
+            if not isinstance(data, dict) or not data:
+                continue
+            if data.get("status"):
+                res = ex.qr_finish()
+                if res.get("ok"):
+                    emit(type="login", ok=True,
+                         name=res.get("name") or "",
+                         username="",
+                         uid=res.get("uid") or "",
+                         cookies=res.get("cookies") or {})
+                else:
+                    emit(type="login", ok=False,
+                         error="登录失败: " + (res.get("error") or "扫码成功但会话校验失败"),
+                         code="E1002")
+                return
+            typ = str(data.get("type") or "")
+            if typ == "4":
+                nick = str(data.get("nickname") or "")
+                key = "4:" + nick
+                if key != last_state:
+                    last_state = key
+                    emit(type="qr_status", status="scanned", nickname=nick,
+                         uid=str(data.get("uid") or ""),
+                         message="已扫码，请在手机学习通上点击确认登录")
+            elif typ in ("2", "6"):
+                reason = "二维码已过期" if typ == "2" else "已取消扫码"
+                ref = ex.qr_refresh()
+                if ref.get("ok"):
+                    last_state = ""
+                    emit(type="qr", ok=True, image=ref.get("image") or "", mime="image/png",
+                         refreshed=True, tip=f"{reason}，二维码已刷新")
+                elif typ == "2":
+                    q = ex.qr_start()
+                    if q.get("ok"):
+                        last_state = ""
+                        emit(type="qr", ok=True, image=q.get("image") or "", mime="image/png",
+                             refreshed=True, tip=f"{reason}，二维码已刷新")
+            elif typ == "7":
+                emit(type="qr_status", status="error",
+                     message=str(data.get("mes") or "扫码登录失败，请刷新二维码"))
+                ref = ex.qr_refresh()
+                if ref.get("ok"):
+                    last_state = ""
+                    emit(type="qr", ok=True, image=ref.get("image") or "", mime="image/png",
+                         refreshed=True, tip="二维码已刷新，请重新扫码")
+        emit(type="login", ok=False, error="扫码登录超时，请刷新二维码重试", code="E1002")
+    except BaseException as exc:  # noqa: BLE001
+        import traceback
+
+        tb = traceback.format_exc().strip().splitlines()
+        emit(type="login", ok=False, error=_login_error_text(exc),
+             detail=" | ".join(tb[-3:])[:400], code=getattr(exc, "code", "E1002"))
+
+
 # ---------------------------------------------------------------- 跑一轮 ----
 def run_once(config_text: str) -> None:
     tmp = Path(tempfile.mkdtemp(prefix="superstar-"))
@@ -453,6 +607,17 @@ def main() -> int:
             threading.Thread(target=do_login,
                              args=(str(cmd.get("username") or ""),
                                    str(cmd.get("password") or "")), daemon=True).start()
+        elif action == "login_sms_start":
+            threading.Thread(target=do_sms_init,
+                             args=(str(cmd.get("phone") or "").strip(),), daemon=True).start()
+        elif action == "sms_send":
+            threading.Thread(target=do_sms_send,
+                             args=(str(cmd.get("validate") or ""),), daemon=True).start()
+        elif action == "sms_verify":
+            threading.Thread(target=do_sms_verify,
+                             args=(str(cmd.get("code") or ""),), daemon=True).start()
+        elif action == "qr_login":
+            threading.Thread(target=do_qr_login, daemon=True).start()
         elif action == "deny":
             # 管理员禁用板块：只停对应泳道，其它继续跑
             try:

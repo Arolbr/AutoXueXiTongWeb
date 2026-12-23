@@ -37,7 +37,10 @@ public class LoginSocket extends TextWebSocketHandler {
 
     public void broadcast(String loginId, String payload) {
         // 先记下来：即使此刻还没人连，后来的连接也能拿到结果
-        if (payload != null && (payload.contains("\"ok\"") || payload.contains("\"captcha\""))) {
+        if (payload != null && !payload.contains("\"type\":\"log\"")
+                && (payload.contains("\"ok\"") || payload.contains("\"captcha\"")
+                    || payload.contains("\"qr\"") || payload.contains("\"qr_status\"")
+                    || payload.contains("\"sms\"") || payload.contains("\"sms_verify\""))) {
             lastByRoom.put(loginId, payload);
         }
         Set<WebSocketSession> set = rooms.get(loginId);

@@ -144,6 +144,18 @@ export const api = {
   loginStatus: (loginId: string, mode: "user" | "admin" = "user", device = "") =>
     req<any>("/api/auth/status", { method: "POST", body: JSON.stringify({ loginId, mode, device }) }),
 
+  // ---- 普通用户扩展登录：手机验证码 / 扫码 ----
+  smsStart: (phone: string, device = "") =>
+    req<{ loginId: string }>("/api/auth/sms/start", { method: "POST", body: JSON.stringify({ phone, device, mode: "user" }) }),
+  smsSend: (loginId: string, validate: string) =>
+    req<{ ok: boolean }>("/api/auth/sms/send", { method: "POST", body: JSON.stringify({ loginId, validate }) }),
+  smsVerify: (loginId: string, code: string) =>
+    req<{ ok: boolean }>("/api/auth/sms/verify", { method: "POST", body: JSON.stringify({ loginId, code }) }),
+  qrStart: (device = "") =>
+    req<{ loginId: string }>("/api/auth/qr/start", { method: "POST", body: JSON.stringify({ device, mode: "user" }) }),
+  cancelLogin: (loginId: string) =>
+    req<any>("/api/auth/cancel", { method: "POST", body: JSON.stringify({ loginId }) }),
+
 
   settingsSchema: () => req<any[]>("/api/settings/schema"),
   settings: () => req<{ adv: any }>("/api/settings"),
