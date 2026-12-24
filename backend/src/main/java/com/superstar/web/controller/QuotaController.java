@@ -205,9 +205,22 @@ public class QuotaController {
         return quota.deleteBatch(admin(req).getId(), id);
     }
 
+    @DeleteMapping("/admin/redeem/batches")
+    public Map<String, Object> deleteAllBatches(HttpServletRequest req) {
+        return quota.deleteAllBatches(admin(req).getId());
+    }
+
     @DeleteMapping("/admin/redeem/cards/{id}")
     public Map<String, Object> deleteCard(@PathVariable Long id, HttpServletRequest req) {
         return quota.deleteCard(admin(req).getId(), id);
+    }
+
+    @DeleteMapping("/admin/redeem/cards")
+    public Map<String, Object> deleteAllCards(@RequestParam(required = false) Long batchId,
+                                              @RequestParam(required = false) String status,
+                                              @RequestParam(required = false) String code,
+                                              HttpServletRequest req) {
+        return quota.deleteAllCards(admin(req).getId(), batchId, status, code);
     }
 
     @DeleteMapping("/admin/quota/grants/{id}")

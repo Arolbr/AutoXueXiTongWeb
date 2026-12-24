@@ -178,7 +178,7 @@ Windows 便携包启动脚本会自动检查环境并尝试用 `winget` 安装�
    mvn -DskipTests package
    cd ..
    set SUPERSTAR_ADMIN=你的学习通手机号
-   java -jar backend\target\superstar-web-0.1.0.jar
+    java -jar backend\target\superstar-web-0.1.5.jar
    ```
 
    看到 `Started Application in x seconds` 即启动成功，默认端口 **8080**。
@@ -304,7 +304,7 @@ $env:SUPERSTAR_ADMIN = "你的学习通手机号"
 - **充值/发卡**：管理员批量签发 1~5000 张前**必须选择绑定对象**：某个具体用户，或「**全部用户**」（任何登录用户都可以兑换，但每张仍然只能兑换一次，先到先得，兑换后立即变为已兑换/已失效，其他人再兑换失败；指定课程额度必须选具体用户，因为它要读取该用户课程列表）。额度类型细分为：**通用额度**、**指定课程额度**（先选用户后该选项才可用；课程只能从下拉列表选择，数据来源是后端读取所选用户的学习通课程列表，后端创建时再校验课程归属并强制使用课程真实名称，读取失败/为空则禁止签发且不提供手填兜底；单张额度固定为 1 门，不能填写能刷几门课，需要多次请生成多张）和**板块额度**（进一步细分视频额度 / 文档额度 / 章节测验额度 / 作业额度，可填多门）。具体用户卡密只允许绑定用户本人兑换，其他用户即使拿到卡密也会被后端 403 拒绝且卡密不被消耗；旧版未绑定卡密不再允许兑换。原始卡密只在生成响应显示一次，可下载 TXT/CSV；数据库只存 SHA-256 摘要与脱敏掩码；可查询批次/卡密状态、禁用未兑换卡密、作废批次未兑换部分；已兑换卡密不能禁用/删除。
 - **管理员调账**：可查看用户通用/指定课程/指定板块额度、已消耗/预占/可用、兑换记录、流水与启动记录；手动增加/扣减/退款都必须填写原因并记录管理员与独立流水，退款不删除原消费记录。
 - **用户端**：导航栏独立「**卡密兑换**」标签页（在「高级」旁边）：查看自己的额度明细、最近窗口启动次数/剩余启动次数/单次最多课程数；卡密系统开启时显示兑换框；兑换成功展示类型/数量/适用范围；「我的卡密兑换列表」展示卡密ID、卡密额度、类型、适用范围、兑换时间与脱敏卡密，并可查看自己的流水。
-- **有效期与删除**：卡密有效期截止时间必须晚于发卡时间；用户删除任务记录后仅用户端隐藏，管理员端仍能看到，管理员也删除后才彻底清除（管理员单独删除同理）；卡密/额度管理各列表均带删除按钮，已兑换卡密、已消耗或预占额度、已确认启动记录、已入账流水受账务保护不可物理清除（流水可单侧隐藏，数据库审计保留）。
+- **有效期与删除**：卡密有效期截止时间必须晚于发卡时间；用户删除任务记录后仅用户端隐藏，管理员端仍能看到，管理员也删除后才彻底清除（管理员单独删除同理）；卡密管理历史批次/卡密列表支持单条删除及一键删除：未兑换卡密/无兑换批次物理删除，含已兑换记录的批次或已兑换卡密从管理员列表软删除隐藏（数据库账目、额度来源、流水、用户兑换记录保留）；已消耗或预占额度、已确认启动记录仍受账务保护不可物理清除。
 
 ## 高级设置
 
@@ -376,7 +376,7 @@ SuperStarWebService/
 ## 常见问题
 
 **Q：`mvn spring-boot:run` 或 `java -jar` 启动后，任务报找不到 `python-bridge/bridge.py` / `python-core`？**
-A：`application.yml` 里的 `./python-core`、`./python-bridge/bridge.py` 是相对**启动时工作目录**解析的。要么从仓库根目录运行打包后的 jar（`java -jar backend\target\superstar-web-0.1.0.jar`），要么显式设置 `SUPERSTAR_HOME` 和 `SUPERSTAR_BRIDGE` 为绝对路径（或在 `backend` 目录用 `..\python-core` / `..\python-bridge\bridge.py`）。
+A：`application.yml` 里的 `./python-core`、`./python-bridge/bridge.py` 是相对**启动时工作目录**解析的。要么从仓库根目录运行打包后的 jar（`java -jar backend\target\superstar-web-0.1.5.jar`），要么显式设置 `SUPERSTAR_HOME` 和 `SUPERSTAR_BRIDGE` 为绝对路径（或在 `backend` 目录用 `..\python-core` / `..\python-bridge\bridge.py`）。
 
 **Q：刷新课程是空的 / 502？**
 A：先在仓库根目录运行 `python python-core\tools\selftest.py`（或 `cd python-core && python tools/selftest.py`）检查 Python 核心依赖和配置，再登录后请求 `/api/courses/debug` 看桥接层返回的原始内容。
@@ -409,6 +409,17 @@ A：不能。本项目只支持 MySQL 8。
 
 ## 安全说明
 
+### 0.1.5 生产部署与安全配置
+
+- **外部主密钥（必须）**：生产启动设置 `SPRING_PROFILES_ACTIVE=prod`（或 `SUPERSTAR_ENV=production` / `SUPERSTAR_REQUIRE_EXTERNAL_SECRET=true`），通过 `SUPERSTAR_SECRET_KEY` 提供 Base64 编码的 32 字节主密钥（`openssl rand -base64 32` 生成并妥善保存，不提交 Git/日志）。缺失时生产启动直接失败，不再把主密钥写入业务库 `sys_secret`；开发环境未设置生产标记时保留原 sys_secret 方便初始化。密钥轮换可把旧密钥放 `SUPERSTAR_SECRET_KEY_PREVIOUS`（逗号分隔），系统会解密旧密文并在重新保存时用新密钥加密；验证旧数据可解密前不要删除旧密钥。升级前备份数据库与密钥。
+- **数据库账号**：生产 profile（`application-prod.yml`）必须由环境变量提供 `DB_USER` / `DB_PASSWORD`，不回退公开默认 `superstar/superstar`；MySQL 建议仅监听 `127.0.0.1` 或内网，不要公网开放 3306。
+- **Token 存储**：数据库 `app_user.token / admin_token` 只保存 SHA-256 摘要；启动自动把旧明文 Token 原地转摘要，旧客户端无需重新登录。每次新登录生成新的 256 bit Token 并使旧摘要失效；管理员 Token 仅允许 `/api/admin/**` 与 `/api/ws/ticket`，用户 Token 不能访问管理端接口。不要把 Token 写入日志/URL。
+- **前端 Token / XSS**：保留 localStorage 兼容现有登录/ngrok；未使用 v-html/innerHTML/eval，长 Token 不进 URL（WebSocket 一次性 ticket），并已加 CSP 与基础安全响应头。未来若迁移 HttpOnly Cookie 需同步设计 CSRF 与 WS ticket。
+- **错误信息**：默认仅返回安全中文提示，5xx 不回显内部异常，完整堆栈只写服务端日志。
+- **版本/健康**：`/api/version` 查运行时版本（当前 `0.1.5`）；Admin「系统健康监控」首次通过 HTTP 拉取，之后由管理端 WebSocket 每约 3 秒实时推送（`{"type":"health","data":...}`），展示真实 JVM/磁盘/DB/Redis PING/任务/进程/WebSocket 各通道连接数/在线用户数（在线用户按 user+task 通道去重；WebSocket 与 Redis 均为实时采集）。
+- **自动化测试/发布**：`.github/workflows/ci.yml` 含 Java/Python/Vue/打包；`build-release.ps1` 不再跳过 Maven 测试。Python `tools/selftest.py` 依赖真实 config.ini/学习通 Cookie，CI 只运行 unittest 与语法检查并说明原因。
+- **迁移**：继续幂等启动迁移（`SchemaMigrator` + `QuotaService` + `TokenHashService`），暂未自动启用 Flyway；后续按“旧库基线识别 → V1 基线 → 逐版本迁移”实施，不重建现有库。
+
 上传到 GitHub 前已做处理：
 
 - 数据库连接账号密码改为环境变量占位（`DB_USER` / `DB_PASSWORD`）
@@ -432,7 +443,7 @@ A：不能。本项目只支持 MySQL 8。
 
 见 [docs/CHANGELOG.md](docs/CHANGELOG.md)。当前版本对应核心 `Kanade-2.11 version`。
 
-> **版本发布约定**：GitHub Release 的标签统一使用 `v` + `frontend/package.json` 中的 `version`（当前为 `v0.1.0`）。发布前请先提交并推送本轮修改，再在该提交上打标签并创建 Release，确保页脚默认的「项目源码」和「AGPL-3.0」链接指向包含许可证及对应版本代码的标签。
+> **版本发布约定**：GitHub Release 的标签统一使用 `v` + `frontend/package.json` 中的 `version`（当前为 `v0.1.5`）。发布前请先提交并推送本轮修改，再在该提交上打标签并创建 Release，确保页脚默认的「项目源码」和「AGPL-3.0」链接指向包含许可证及对应版本代码的标签。
 
 ---
 

@@ -1,7 +1,9 @@
 server:
   port: 8080
   error:
-    include-message: always      # 让 403/400 的 reason 出现在 JSON 里，前端能直接显示
+    include-message: never       # 生产安全：默认不回显内部异常信息；业务错误由 GlobalExceptionHandler 返回安全中文提示
+    include-stacktrace: never
+    include-exception: false
 
 spring:
   web:
@@ -56,7 +58,19 @@ superstar:
   # [ai] api_key 落库加密用的密钥（Base64 的 32 字节，可用 openssl rand -base64 32 生成）。
   # 留空 = 加密主密钥自动生成并保存在数据库 sys_secret（清理 data 不影响已保存的 AI Key）。
   # 如需外部统一管理，可填 Base64 编码的 32 字节密钥；设置后请保持稳定，否则旧密文解不开（用户需重填一次）。
-  secret-key: ""
+  secret-key: ${SUPERSTAR_SECRET_KEY:}
+  # 密钥轮换时旧主密钥（逗号分隔 Base64 32字节），仅用于解密历史密文，重新保存时用当前密钥加密
+  secret-key-previous: ${SUPERSTAR_SECRET_KEY_PREVIOUS:}
+  # 生产环境（或设置此项为 true）禁止回退到数据库 sys_secret 自动生成主密钥，必须提供 SUPERSTAR_SECRET_KEY
+  require-external-secret: ${SUPERSTAR_REQUIRE_EXTERNAL_SECRET:false}
+  # 未设置 SPRING_PROFILES_ACTIVE=prod 时，也可用 SUPERSTAR_ENV=production 触发生产安全策略
+  env: ${SUPERSTAR_ENV:}
+  app-version: 0.1.5
+  log-retention:
+    debug-days: ${SUPERSTAR_LOG_KEEP_DEBUG_DAYS:5}
+    info-days: ${SUPERSTAR_LOG_KEEP_INFO_DAYS:30}
+    error-days: ${SUPERSTAR_LOG_KEEP_ERROR_DAYS:180}
+    cleanup-interval-ms: ${SUPERSTAR_LOG_CLEANUP_INTERVAL_MS:21600000}
 
 logging:
   level:

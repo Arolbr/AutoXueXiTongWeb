@@ -7,16 +7,152 @@ async function wsTicket(body: Record<string, any>): Promise<string> {
     headers: { "Content-Type": "application/json", "X-Token": token() },
     body: JSON.stringify(body)
   });
-  if (!r.ok) throw new Error("换 ticket 失败");
+  if (!r.ok) {
+    const err: any = new Error(r.status === 401 || r.status === 403 ? "登录状态无效或没有权限" : "换 ticket 失败");
+    err.auth = r.status === 401 || r.status === 403;
+    throw err;
+  }
   return (await r.json()).ticket as string;
 }
 
-const MAX_RETRY = 5;   // 最多重连 5 次，之后停下等用户手动重试
+const MAX_RETRY = 5;            // 连续失败最多 5 次后进入 60s 低频恢复，不会高频刷请求
+const MAX_BACKOFF = 15000;
+const RECOVERY_DELAY = 60000;
+const STABLE_MS = 5000;         // 连接稳定超过 5 秒才算成功，重置重试计数
 
 export type WsHandler = (evt: any) => void;
+export type LiveState = "connecting" | "live" | "off" | "denied";
+/** @deprecated 旧名，保留兼容 */
+export type AdminLiveState = LiveState;
+export type WsState = "connecting" | "open" | "closed" | "denied";
 
-/** 任务详情的事件流：带 token，服务端会校验「这条任务是不是你的」。 */
+type CoreState = "connecting" | "open" | "closed" | "denied";
 
+interface CoreOpts {
+  scope: "user" | "admin" | "task";
+  taskId?: number;
+  path: string;
+  onEvent: (e: any) => void;
+  onState?: (s: CoreState) => void;
+  onOpen?: () => void;
+}
+
+/**
+ * 所有长期 WebSocket 通道（用户 / 管理员 / 任务）共用的重连引擎：
+ * - onopen 记录 openedAt=Date.now()，并重置 retry=0；
+ * - 断线时若连接稳定超过 STABLE_MS 才重置重试计数；
+ * - 指数退避 0.8s/1.6s/3.2s... 最长 15s；
+ * - 4401/4403（鉴权/权限失败）和 ticket 接口 401/403 永久停止重连，绝不刷屏；
+ * - 连续失败达到 MAX_RETRY 后暂停 60s 再低频恢复，并监听 window.online 立即重连（网络恢复可恢复）；
+ * - 每次重连都重新换取一次性 ticket，不把长期 token 放进 URL。
+ */
+function connectCore(opts: CoreOpts): () => void {
+  let closed = false;          // 用户主动关闭或鉴权失败
+  let authDenied = false;
+  let ws: WebSocket | null = null;
+  let retry = 0;
+  let openedAt = 0;
+  let connecting = false;
+  let timer: number | undefined;
+
+  const clearTimer = () => { if (timer) { window.clearTimeout(timer); timer = undefined; } };
+  const schedule = (delay: number) => {
+    if (closed) return;
+    clearTimer();
+    timer = window.setTimeout(open, delay);
+  };
+  const retryLater = () => {
+    if (closed) return;
+    if (retry >= MAX_RETRY) {
+      retry = 0;
+      opts.onState?.("closed");
+      schedule(RECOVERY_DELAY);
+      return;
+    }
+    const wait = Math.min(MAX_BACKOFF, 800 * Math.pow(2, retry));
+    retry += 1;
+    schedule(wait);
+  };
+
+  const open = async () => {
+    if (closed || connecting) return;
+    connecting = true;
+    opts.onState?.("connecting");
+    let t = "";
+    try {
+      t = await wsTicket({ scope: opts.scope, ...(opts.scope === "task" ? { taskId: opts.taskId } : {}) });
+    } catch (e: any) {
+      connecting = false;
+      if (closed) return;
+      if (e?.auth) {
+        authDenied = true;
+        closed = true;
+        opts.onState?.("denied");
+        return;
+      }
+      opts.onState?.("closed");
+      retryLater();
+      return;
+    }
+    if (closed) { connecting = false; return; }
+    const proto = location.protocol === "https:" ? "wss" : "ws";
+    try {
+      ws = new WebSocket(`${proto}://${location.host}${opts.path}?ticket=${encodeURIComponent(t)}`);
+    } catch {
+      connecting = false;
+      opts.onState?.("closed");
+      retryLater();
+      return;
+    }
+    connecting = false;
+    ws.onopen = () => {
+      openedAt = Date.now();
+      retry = 0;
+      opts.onState?.("open");
+      opts.onOpen?.();
+    };
+    ws.onmessage = (e) => {
+      try { opts.onEvent(JSON.parse(e.data)); } catch { /* ignore non-JSON */ }
+    };
+    ws.onclose = (e) => {
+      ws = null;
+      if (closed) return;
+      const lived = openedAt ? Date.now() - openedAt : 0;
+      openedAt = 0;
+      if (e.code === 4401 || e.code === 4403) {
+        authDenied = true;
+        closed = true;
+        opts.onState?.("denied");
+        return;
+      }
+      if (lived >= STABLE_MS) retry = 0;   // 稳定过一段时间才算成功，重置退避计数
+      opts.onState?.("closed");
+      retryLater();
+    };
+    ws.onerror = () => {
+      try { ws?.close(); } catch { /* ignore */ }
+    };
+  };
+
+  const onOnline = () => {
+    if (closed || authDenied) return;
+    clearTimer();
+    retry = 0;
+    if (!ws) schedule(100);
+  };
+  window.addEventListener("online", onOnline);
+
+  open();
+  return () => {
+    closed = true;
+    clearTimer();
+    window.removeEventListener("online", onOnline);
+    try { ws?.close(); } catch { /* ignore */ }
+    ws = null;
+  };
+}
+
+/** 登录过程中的短连接：不需要重连（登录会话由轮询兜底）。 */
 export function connectLogin(loginId: string, onEvent: (e: any) => void): () => void {
   const proto = location.protocol === "https:" ? "wss" : "ws";
   const ws = new WebSocket(`${proto}://${location.host}/ws/login/${loginId}`);
@@ -24,86 +160,25 @@ export function connectLogin(loginId: string, onEvent: (e: any) => void): () => 
   return () => ws.close();
 }
 
-export type LiveState = "connecting" | "live" | "off";
-/** @deprecated 旧名，保留兼容 */
-export type AdminLiveState = LiveState;
-
-/**
- * 带一次性 ticket 的长期通道：断线自动重连（指数退避，最长 15s）。
- * 用户端用它收「数据变了 / 你被封了」。URL 里只放一次性 ticket，绝不放长期 token。
- */
-function openChannel(
-  path: string,
-  scope: "user" | "admin",
-  onEvent: (e: any) => void,
-  onState?: (s: LiveState) => void
-): () => void {
-  let closed = false;
-  let ws: WebSocket | null = null;
-  let retry = 0;
-  let openedAt = 0;
-  let timer: number | undefined;
-
-  const open = async () => {
-    if (closed) return;
-    onState?.("connecting");
-    let t = "";
-    try {
-      t = await wsTicket({ scope });
-    } catch {
-      if (!closed) onState?.("denied");
-      return;
-    }
-    if (closed) return;
-    const proto = location.protocol === "https:" ? "wss" : "ws";
-    ws = new WebSocket(`${proto}://${location.host}${path}?ticket=${encodeURIComponent(t)}`);
-    ws.onopen = () => { retry = 0; onState?.("live"); };
-    ws.onmessage = (e) => { try { onEvent(JSON.parse(e.data)); } catch { /* ignore */ } };
-    ws.onclose = (e) => {
-      if (closed) return;
-      const lived = openedAt ? Date.now() - openedAt : 0;
-      if (lived >= 5000) retry = 0;      // 稳定过一段时间才算成功
-      onState?.("off");
-      if (retry >= MAX_RETRY) { closed = true; onState?.("denied"); return; }
-      // 鉴权失败（token 过期 / 不是你的任务）就别重连了，否则只会无限刷
-      if (e.code === 4401 || e.code === 4403) {
-        closed = true;
-        if (e.code === 4401) {
-          // token 失效：让 App 直接退回登录页
-          try {
-            // 鉴权失败只停止重连，绝不登出（登出只能手动）
-          } catch { /* ignore */ }
-        }
-        return;
-      }
-      const wait = Math.min(15000, 800 * Math.pow(2, retry++));
-      timer = window.setTimeout(open, wait);
-    };
-    ws.onerror = () => { try { ws?.close(); } catch { /* ignore */ } };
-  };
-
-  open();
-  return () => {
-    closed = true;
-    if (timer) window.clearTimeout(timer);
-    try { ws?.close(); } catch { /* ignore */ }
-  };
-}
-
-/** 管理端：只推「哪块数据变了」，收到后自行重新拉一次。 */
-
-/** 用户端：目前只用来收 banned —— 管理员封号后立刻退回登录页。 */
+/** 用户实时通道：对外保持旧状态名 live/off 兼容。 */
 export function connectUser(
   token: string,
   onEvent: (e: any) => void,
   onState?: (s: LiveState) => void
 ): () => void {
-  // 注意：这条通道还会推 {"type":"change"}，不能把所有消息都当封禁
   void token;   // 保持旧调用签名兼容；实际用当前 token 走 /api/ws/ticket 换一次性票据
-  return openChannel("/ws/user", "user", onEvent, onState);
+  return connectCore({
+    scope: "user",
+    path: "/ws/user",
+    onEvent,
+    onState: (s) => {
+      if (!onState) return;
+      if (s === "open") onState("live");
+      else if (s === "closed") onState("off");
+      else onState(s);
+    },
+  });
 }
-
-export type WsState = "connecting" | "open" | "closed" | "denied";
 
 /** 管理端通道：带自动重连 + 状态回调。 */
 export function connectAdmin(
@@ -111,37 +186,7 @@ export function connectAdmin(
   onState?: (s: WsState) => void,
   onOpen?: () => void
 ): () => void {
-  const proto = location.protocol === "https:" ? "wss" : "ws";
-  let closed = false;
-  let retry = 0;
-  let openedAt = 0;
-  let ws: WebSocket | null = null;
-  let timer: number | undefined;
-
-  const open = async () => {
-    if (closed) return;
-    onState?.("connecting");
-    let t = "";
-    try { t = await wsTicket({ scope: "admin" }); } catch { onState?.("denied"); return; }
-    if (closed) return;
-    ws = new WebSocket(`${proto}://${location.host}/ws/admin?ticket=${encodeURIComponent(t)}`);
-    ws.onopen = () => { openedAt = Date.now(); onState?.("open"); onOpen?.(); };
-    ws.onmessage = (e) => { try { onEvent(JSON.parse(e.data)); } catch { onEvent(e.data); } };
-    ws.onclose = () => {
-      if (closed) return;
-      onState?.("closed");
-      retry += 1;
-      timer = window.setTimeout(open, Math.min(1000 * Math.pow(2, retry - 1), 10000));   // 1s,2s,3s…最多 6s
-    };
-    ws.onerror = () => { try { ws?.close(); } catch { /* ignore */ } };
-  };
-
-  open();
-  return () => {
-    closed = true;
-    if (timer) window.clearTimeout(timer);
-    try { ws?.close(); } catch { /* ignore */ }
-  };
+  return connectCore({ scope: "admin", path: "/ws/admin", onEvent, onState, onOpen });
 }
 
 /** 任务通道：带自动重连 + 状态回调（进度条靠它，断了会静止）。 */
@@ -150,39 +195,5 @@ export function connectTask(
   onEvent: WsHandler,
   onState?: (s: WsState) => void
 ): () => void {
-  const proto = location.protocol === "https:" ? "wss" : "ws";
-  let closed = false;
-  let retry = 0;
-  let openedAt = 0;
-  let ws: WebSocket | null = null;
-  let timer: number | undefined;
-
-  const open = async () => {
-    if (closed) return;
-    onState?.("connecting");
-    let t = "";
-    try { t = await wsTicket({ scope: "task", taskId }); } catch { onState?.("denied"); return; }
-    if (closed) return;
-    ws = new WebSocket(`${proto}://${location.host}/ws/task/${taskId}?ticket=${encodeURIComponent(t)}`);
-    ws.onopen = () => { openedAt = Date.now(); onState?.("open"); };
-    ws.onmessage = (e) => { try { onEvent(JSON.parse(e.data)); } catch { /* ignore */ } };
-    ws.onclose = (e) => {
-      if (closed) return;
-      const lived2 = openedAt ? Date.now() - openedAt : 0;
-      if (lived2 >= 5000) retry = 0;
-      onState?.("closed");
-      if (retry >= MAX_RETRY) { closed = true; onState?.("denied"); return; }
-      if (e.code === 4403) { onState?.("denied"); return; }   // 没权限，别刷屏重连
-      retry = Math.min(retry + 1, 6);
-      timer = window.setTimeout(open, 1000 * retry);
-    };
-    ws.onerror = () => { try { ws?.close(); } catch { /* ignore */ } };
-  };
-
-  open();
-  return () => {
-    closed = true;
-    if (timer) window.clearTimeout(timer);
-    try { ws?.close(); } catch { /* ignore */ }
-  };
+  return connectCore({ scope: "task", taskId, path: `/ws/task/${taskId}`, onEvent, onState });
 }

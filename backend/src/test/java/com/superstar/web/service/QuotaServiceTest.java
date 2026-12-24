@@ -42,8 +42,8 @@ class QuotaServiceTest {
 
     /** 与生产 QuotaService.initSchema 相同的结构；用 H2 兼容写法单独建表，避免 DDL 方言差异掩盖业务测试。 */
     private void initQuotaTables() {
-        jdbc.execute("CREATE TABLE redeem_card_batch (id BIGINT AUTO_INCREMENT PRIMARY KEY, name VARCHAR(128) NOT NULL, card_type VARCHAR(16) NOT NULL, quota_amount INT NOT NULL, target_id VARCHAR(128) DEFAULT '', target_label VARCHAR(255) DEFAULT '', total_count INT NOT NULL, redeemed_count INT NOT NULL DEFAULT 0, status VARCHAR(16) NOT NULL DEFAULT 'ACTIVE', expires_at DATETIME, created_by BIGINT, created_at DATETIME NOT NULL, bound_user_id BIGINT, bound_account VARCHAR(64) DEFAULT '', bound_all_users TINYINT DEFAULT 0, issued_at DATETIME)");
-        jdbc.execute("CREATE TABLE redeem_card (id BIGINT AUTO_INCREMENT PRIMARY KEY, batch_id BIGINT NOT NULL, card_type VARCHAR(16) NOT NULL, quota_amount INT NOT NULL, target_id VARCHAR(128) DEFAULT '', target_label VARCHAR(255) DEFAULT '', code_hash VARCHAR(64) NOT NULL UNIQUE, code_mask VARCHAR(40) NOT NULL, status VARCHAR(16) NOT NULL DEFAULT 'UNUSED', expires_at DATETIME, created_at DATETIME NOT NULL, redeemed_at DATETIME, redeemed_by BIGINT, disabled_at DATETIME, disabled_by BIGINT, bound_user_id BIGINT, bound_account VARCHAR(64) DEFAULT '', bound_all_users TINYINT DEFAULT 0, issued_at DATETIME, user_hidden TINYINT DEFAULT 0)");
+        jdbc.execute("CREATE TABLE redeem_card_batch (id BIGINT AUTO_INCREMENT PRIMARY KEY, name VARCHAR(128) NOT NULL, card_type VARCHAR(16) NOT NULL, quota_amount INT NOT NULL, target_id VARCHAR(128) DEFAULT '', target_label VARCHAR(255) DEFAULT '', total_count INT NOT NULL, redeemed_count INT NOT NULL DEFAULT 0, status VARCHAR(16) NOT NULL DEFAULT 'ACTIVE', expires_at DATETIME, created_by BIGINT, created_at DATETIME NOT NULL, bound_user_id BIGINT, bound_account VARCHAR(64) DEFAULT '', bound_all_users TINYINT DEFAULT 0, issued_at DATETIME, admin_deleted TINYINT DEFAULT 0)");
+        jdbc.execute("CREATE TABLE redeem_card (id BIGINT AUTO_INCREMENT PRIMARY KEY, batch_id BIGINT NOT NULL, card_type VARCHAR(16) NOT NULL, quota_amount INT NOT NULL, target_id VARCHAR(128) DEFAULT '', target_label VARCHAR(255) DEFAULT '', code_hash VARCHAR(64) NOT NULL UNIQUE, code_mask VARCHAR(40) NOT NULL, status VARCHAR(16) NOT NULL DEFAULT 'UNUSED', expires_at DATETIME, created_at DATETIME NOT NULL, redeemed_at DATETIME, redeemed_by BIGINT, disabled_at DATETIME, disabled_by BIGINT, bound_user_id BIGINT, bound_account VARCHAR(64) DEFAULT '', bound_all_users TINYINT DEFAULT 0, issued_at DATETIME, user_hidden TINYINT DEFAULT 0, admin_deleted TINYINT DEFAULT 0)");
         jdbc.execute("CREATE TABLE user_quota_grant (id BIGINT AUTO_INCREMENT PRIMARY KEY, user_id BIGINT NOT NULL, quota_type VARCHAR(16) NOT NULL, target_id VARCHAR(128) NOT NULL DEFAULT '', target_label VARCHAR(255) NOT NULL DEFAULT '', total_quota INT NOT NULL DEFAULT 0, used_quota INT NOT NULL DEFAULT 0, reserved_quota INT NOT NULL DEFAULT 0, source_card_id BIGINT, created_at DATETIME NOT NULL, updated_at DATETIME NOT NULL, deleted TINYINT DEFAULT 0)");
         jdbc.execute("CREATE TABLE user_quota_ledger (id BIGINT AUTO_INCREMENT PRIMARY KEY, user_id BIGINT NOT NULL, grant_id BIGINT, task_id BIGINT, execution_id VARCHAR(64), op_type VARCHAR(24) NOT NULL, delta INT NOT NULL, before_balance INT NOT NULL, after_balance INT NOT NULL, reason VARCHAR(255) DEFAULT '', admin_id BIGINT, created_at DATETIME NOT NULL, user_hidden TINYINT DEFAULT 0, admin_hidden TINYINT DEFAULT 0)");
         jdbc.execute("CREATE TABLE task_quota_usage (id BIGINT AUTO_INCREMENT PRIMARY KEY, task_id BIGINT NOT NULL, execution_id VARCHAR(64) NOT NULL, user_id BIGINT NOT NULL, quota_type VARCHAR(16) NOT NULL, status VARCHAR(16) NOT NULL DEFAULT 'RESERVED', total_units INT NOT NULL DEFAULT 0, created_at DATETIME NOT NULL, updated_at DATETIME NOT NULL, UNIQUE(task_id, execution_id))");
@@ -570,16 +570,30 @@ class QuotaServiceTest {
         Map<String, Object> first = quota.redeem(2, codes.get(0));
         long redeemedCardId = jdbc.queryForObject("SELECT id FROM redeem_card WHERE code_mask=?", Long.class, mask(codes.get(0)));
         long unusedCardId = jdbc.queryForObject("SELECT id FROM redeem_card WHERE code_mask=?", Long.class, mask(codes.get(1)));
-        // 已兑换的卡密/含已兑换卡密的批次不可删除
-        assertThrows(ResponseStatusException.class, () -> quota.deleteCard(1, redeemedCardId));
-        assertThrows(ResponseStatusException.class, () -> quota.deleteBatch(1, batchId));
-        // 未兑换卡密可删除
+        // 已兑换卡密/含已兑换卡密的批次：从管理员列表软删除隐藏，但数据库账目/状态/用户记录保留
+        assertTrue(quota.listCards(batchId, null, null).stream().anyMatch(c -> "REDEEMED".equals(c.get("status"))));
+        quota.deleteCard(1, redeemedCardId);
+        assertEquals("REDEEMED", jdbc.queryForObject("SELECT status FROM redeem_card WHERE id=?", String.class, redeemedCardId));
+        assertEquals(1, jdbc.queryForObject("SELECT admin_deleted FROM redeem_card WHERE id=?", Integer.class, redeemedCardId));
+        assertTrue(quota.listCards(batchId, null, null).stream().noneMatch(c -> "REDEEMED".equals(c.get("status"))));
+        // 未兑换卡密可物理删除
         quota.deleteCard(1, unusedCardId);
         assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM redeem_card WHERE batch_id=?", Integer.class, batchId));
-        // 用户隐藏自己的兑换记录：只影响用户列表，管理员端卡密仍保留
+        quota.deleteBatch(1, batchId);
+        assertEquals(1, jdbc.queryForObject("SELECT admin_deleted FROM redeem_card_batch WHERE id=?", Integer.class, batchId));
+        assertTrue(quota.listBatches().stream().noneMatch(x -> ((Number) x.get("id")).longValue() == batchId));
+        // 用户仍能看到自己的兑换记录并可单侧隐藏；隐藏后数据库依然保留
+        assertEquals(1, ((List<?>) quota.me(2).get("redemptions")).size());
         quota.hideUserRedemption(2, redeemedCardId);
         assertEquals(0, ((List<?>) quota.me(2).get("redemptions")).size());
-        assertTrue(quota.listCards(batchId, null, null).stream().anyMatch(c -> "REDEEMED".equals(c.get("status"))));
+        assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM redeem_card WHERE id=? AND status='REDEEMED'", Integer.class, redeemedCardId));
+        // 一键删除：新批次（无兑换）可物理清空；已兑换批次仅隐藏
+        Map<String, Object> bg2 = quota.createBatch(1, Map.of("userId", 0, "name", "bulk", "cardType", "GENERAL", "quotaAmount", 1, "count", 2));
+        long bid2 = ((Number) bg2.get("batchId")).longValue();
+        assertEquals(2, ((Number) quota.deleteAllCards(1, bid2, null, null).get("deletedCards")).intValue());
+        assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM redeem_card WHERE batch_id=?", Integer.class, bid2));
+        assertEquals(1, ((Number) quota.deleteAllBatches(1).get("deletedBatches")).intValue());
+        assertTrue(quota.listBatches().isEmpty());
         // 未使用授权可软删除；已使用授权拒绝删除
         Map<String, Object> g1 = quota.adminGrant(1, 2, Map.of("quotaType", "GENERAL", "amount", 1, "reason", "test-del"));
         long gid1 = ((Number) g1.get("grantId")).longValue();

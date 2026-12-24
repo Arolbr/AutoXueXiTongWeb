@@ -97,7 +97,7 @@ CREATE TABLE IF NOT EXISTS redeem_card_batch (
   bound_account VARCHAR(64) NOT NULL DEFAULT '' COMMENT '绑定用户账号快照',
   bound_all_users TINYINT NOT NULL DEFAULT 0 COMMENT '1=全部用户可兑换（每张仍只能兑换一次）',
   issued_at DATETIME NULL COMMENT '发卡时间',
-  user_hidden TINYINT NOT NULL DEFAULT 0 COMMENT '用户从自己的兑换列表隐藏',
+  admin_deleted TINYINT NOT NULL DEFAULT 0 COMMENT '管理员软删除隐藏（账目保留）',
   created_by BIGINT NULL,
   created_at DATETIME NOT NULL,
   KEY idx_batch_created(created_at)
@@ -119,6 +119,8 @@ CREATE TABLE IF NOT EXISTS redeem_card (
   bound_account VARCHAR(64) NOT NULL DEFAULT '' COMMENT '绑定用户账号快照',
   bound_all_users TINYINT NOT NULL DEFAULT 0 COMMENT '1=全部用户可兑换（每张仍只能兑换一次）',
   issued_at DATETIME NULL COMMENT '发卡时间',
+  user_hidden TINYINT NOT NULL DEFAULT 0 COMMENT '用户从自己的兑换列表隐藏',
+  admin_deleted TINYINT NOT NULL DEFAULT 0 COMMENT '管理员软删除隐藏（账目保留）',
   redeemed_at DATETIME NULL,
   redeemed_by BIGINT NULL,
   disabled_at DATETIME NULL,

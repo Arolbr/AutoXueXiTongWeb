@@ -53,6 +53,12 @@ public class TaskService {
     private int autoRetryFace;
     @Value("${superstar.start-ack-timeout-seconds:30}")
     private int startAckTimeout = 30;
+    @Value("${superstar.log-retention.debug-days:5}")
+    private int keepDebugDays = 5;
+    @Value("${superstar.log-retention.info-days:30}")
+    private int keepInfoDays = 30;
+    @Value("${superstar.log-retention.error-days:180}")
+    private int keepErrorDays = 180;
     /** 人脸自动核验暂停开关；默认 false，不再向任务进程注入人脸视频/照片 */
     @Value("${superstar.face-auto-enabled:false}")
     private boolean faceAutoEnabled;
@@ -222,9 +228,7 @@ public class TaskService {
             Process proc = pb.start();
             var w = new BufferedWriter(new java.io.OutputStreamWriter(
                     proc.getOutputStream(), java.nio.charset.StandardCharsets.UTF_8));
-            w.write(json.writeValueAsString(Map.of("cmd", "check", "config", ini)));
-            w.write("\n");
-            w.flush();
+            writeCommand(w, Map.of("cmd", "check", "config", ini));
 
             try {
                 JsonNode node = waitForBridgeEvent(proc, 60_000,
@@ -285,10 +289,7 @@ public class TaskService {
             // 进度事件还没发出来进程就退出了。
             var w = new BufferedWriter(new java.io.OutputStreamWriter(
                     proc.getOutputStream(), java.nio.charset.StandardCharsets.UTF_8));
-            w.write(json.writeValueAsString(Map.of(
-                    "cmd", "progress", "courseKey", courseKey, "config", ini)));
-            w.write("\n");
-            w.flush();
+            writeCommand(w, Map.of("cmd", "progress", "courseKey", courseKey, "config", ini));
             try {
                 JsonNode node = waitForBridgeEvent(proc, 60_000,
                         line -> line.contains("\"progress\"") && line.contains("\"type\""));
@@ -598,16 +599,7 @@ public class TaskService {
         if (modules == null || modules.isEmpty()) return 0;
         int n = 0;
         for (TaskEntity t : activeOf(userId)) {
-            BufferedWriter w = stdins.get(t.getId());
-            if (w == null) continue;
-            try {
-                w.write(json.writeValueAsString(Map.of("cmd", "deny", "modules", modules)));
-                w.write("\n");
-                w.flush();
-                n++;
-            } catch (Exception e) {
-                log.warn("下发 deny 到任务 {} 失败: {}", t.getId(), e.toString());
-            }
+            if (sendCommand(t.getId(), Map.of("cmd", "deny", "modules", modules))) n++;
         }
         if (n > 0) log.info("用户 {} 的板块被封禁 {}，已通知 {} 个运行中任务", userId, modules, n);
         return n;
@@ -712,22 +704,52 @@ public class TaskService {
     }
 
     public List<TaskEvent> events(Long taskId) {
-        return eventMapper.selectList(new QueryWrapper<TaskEvent>()
-                .eq("task_id", taskId).orderByAsc("seq"));
+        return events(taskId, null, null);
+    }
+
+    /**
+     * 历史日志分页查询：返回 beforeSeq 之前最近 limit 条（按 seq 升序返回给前端）。
+     * 不传参数默认最近 2000 条，避免单个请求把整个长日志拉出来；更早日志用 nextBeforeSeq=当前结果最小 seq 继续查。
+     */
+    public List<TaskEvent> events(Long taskId, Integer limit, Long beforeSeq) {
+        int lim = limit == null ? 2000 : Math.max(1, Math.min(limit, 5000));
+        QueryWrapper<TaskEvent> q = new QueryWrapper<TaskEvent>().eq("task_id", taskId);
+        if (beforeSeq != null && beforeSeq > 0) q.lt("seq", beforeSeq);
+        q.orderByDesc("seq").last("limit " + lim);
+        List<TaskEvent> list = new java.util.ArrayList<>(eventMapper.selectList(q));
+        java.util.Collections.reverse(list);
+        return list;
+    }
+
+    /** 定时清理过期普通日志：DEBUG/INFO/ERROR 分级保留；task 最终报告等非 log 事件与运行中/排队任务必要事件不删除。 */
+    @org.springframework.scheduling.annotation.Scheduled(
+            fixedDelayString = "${superstar.log-retention.cleanup-interval-ms:21600000}", initialDelay = 120000)
+    public void cleanupOldLogEvents() {
+        try {
+            java.time.LocalDateTime now = java.time.LocalDateTime.now();
+            int n = 0;
+            String[] levels = {"DEBUG", "INFO", "WARN", "ERROR", "FATAL"};
+            int[] days = {keepDebugDays, keepInfoDays, keepInfoDays, keepErrorDays, keepErrorDays};
+            for (int i = 0; i < levels.length; i++) {
+                String lv = levels[i];
+                java.time.LocalDateTime cutoff = now.minusDays(Math.max(1, days[i]));
+                n += eventMapper.delete(new QueryWrapper<TaskEvent>()
+                        .eq("type", "log")
+                        .lt("created_at", cutoff)
+                        .notInSql("task_id", "SELECT id FROM task WHERE status IN ('PENDING','RUNNING')")
+                        .and(w -> w.like("payload", "%\"level\":\"" + lv + "\"%")
+                                .or().like("payload", "%\"level\": \"" + lv + "\"%")));
+            }
+            if (n > 0) log.info("日志保留清理完成：删除过期普通日志 {} 条（DEBUG {} 天 / INFO {} 天 / ERROR-FATAL {} 天）",
+                    n, keepDebugDays, keepInfoDays, keepErrorDays);
+        } catch (Exception e) {
+            log.warn("日志保留清理失败（不影响任务执行）: {}", e.toString());
+        }
     }
 
     /** 前端弹窗提交的验证码：转发给正在跑的 Python 进程。 */
     public boolean sendCaptcha(Long taskId, String value) {
-        BufferedWriter w = stdins.get(taskId);
-        if (w == null) return false;
-        try {
-            w.write(json.writeValueAsString(Map.of("cmd", "captcha", "value", value)));
-            w.write("\n");
-            w.flush();
-            return true;
-        } catch (Exception e) {
-            return false;
-        }
+        return sendCommand(taskId, Map.of("cmd", "captcha", "value", value == null ? "" : value));
     }
 
     /** 人脸/扫码完成后重跑：用同一份配置再建一轮任务。 */
@@ -1117,11 +1139,11 @@ public class TaskService {
             BufferedWriter stdin = new BufferedWriter(new OutputStreamWriter(proc.getOutputStream(), StandardCharsets.UTF_8));
             stdins.put(taskId, stdin);
             if (rt.isCancelled()) return;
-            stdin.write(json.writeValueAsString(Map.of(
+            if (!writeCommand(stdin, Map.of(
                     "cmd", "start", "config", cfg,
-                    "taskId", String.valueOf(taskId), "executionId", executionId)));
-            stdin.write("\n");
-            stdin.flush();
+                    "taskId", String.valueOf(taskId), "executionId", executionId))) {
+                throw new java.io.IOException("向 Python 进程发送 start 指令失败");
+            }
 
             AtomicInteger seq = new AtomicInteger();
             try (BufferedReader out = new BufferedReader(new InputStreamReader(proc.getInputStream(), StandardCharsets.UTF_8))) {
@@ -1137,7 +1159,9 @@ public class TaskService {
                             boolean ok = match && quotaService.confirmTaskStarted(taskId, executionId);
                             if (ok) startConfirmed = true;
                             else if (failure == null) failure = "后端未确认任务启动（额度不足、预占失效或任务已取消）";
-                            sendStartAck(stdin, executionId, ok);
+                            if (!sendStartAck(stdin, executionId, ok)) {
+                                if (failure == null) failure = "向 Python 进程发送启动确认失败";
+                            }
                         }
                     } catch (Exception ignored) {
                     }
@@ -1273,17 +1297,29 @@ public class TaskService {
         }
     }
 
-    /** 回复 Python start_ack；与 captcha/deny 等命令共用同一个 writer，加锁避免并发写坏 JSONL。 */
-    private void sendStartAck(BufferedWriter w, String executionId, boolean ok) {
-        try {
-            synchronized (w) {
-                w.write(json.writeValueAsString(Map.of("cmd", "start_ack", "executionId", executionId, "ok", ok)));
-                w.write("\n");
-                w.flush();
-            }
-        } catch (Exception e) {
-            log.warn("发送 start_ack 失败: {}", e.toString());
-        }
+    /**
+     * 向指定 Python 子进程写一条 JSONL 指令的唯一入口。
+     * 序列化、写正文、换行、flush 全部在同一个 writer 锁内完成，避免多线程写入交错；
+     * 不同任务进程各自使用自己的 BufferedWriter 作为锁对象，互不阻塞。
+     */
+    private boolean writeCommand(BufferedWriter w, Map<String, Object> cmd) {
+        if (w == null) return false;
+        boolean ok = BridgeCommandWriter.write(json, w, cmd);
+        if (!ok) log.warn("向 Python 进程写指令失败（{}）", cmd.get("cmd"));
+        return ok;
+    }
+
+    /** 按 taskId 取当前运行的 stdin 写入器，统一走 writeCommand。 */
+    private boolean sendCommand(Long taskId, Map<String, Object> cmd) {
+        if (taskId == null) return false;
+        return writeCommand(stdins.get(taskId), cmd);
+    }
+
+    /** 回复 Python start_ack；与 captcha/deny/start 共用 writeCommand 同一把 writer 锁。 */
+    private boolean sendStartAck(BufferedWriter w, String executionId, boolean ok) {
+        boolean sent = writeCommand(w, Map.of("cmd", "start_ack", "executionId", executionId, "ok", ok));
+        if (!sent) log.warn("发送 start_ack 失败: executionId={}", executionId);
+        return sent;
     }
 
     private void handleLine(Long taskId, int seq, String line) {

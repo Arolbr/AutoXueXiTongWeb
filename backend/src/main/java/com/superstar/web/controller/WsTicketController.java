@@ -30,6 +30,7 @@ public class WsTicketController {
         AppUser u = (AppUser) req.getAttribute("appUser");
         if (u == null) throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "未登录");
         String scope = body == null ? "task" : String.valueOf(body.getOrDefault("scope", "task"));
+        String authType = String.valueOf(req.getAttribute("authType"));
         Long taskId = null;
         if (body != null && body.get("taskId") != null) {
             taskId = Long.valueOf(String.valueOf(body.get("taskId")));
@@ -37,7 +38,10 @@ public class WsTicketController {
         if (!"task".equals(scope) && !"admin".equals(scope) && !"user".equals(scope)) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "不支持的 WebSocket 票据类型");
         }
-        if ("admin".equals(scope) && (u.getIsAdmin() == null || u.getIsAdmin() != 1)) {
+        if ("user".equals(scope) && !"user".equals(authType)) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "用户通道需要用户令牌");
+        }
+        if ("admin".equals(scope) && (!"admin".equals(authType) || u.getIsAdmin() == null || u.getIsAdmin() != 1)) {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "需要管理员权限");
         }
         if ("task".equals(scope)) {
@@ -46,7 +50,10 @@ public class WsTicketController {
             }
             TaskEntity t = taskMapper.selectById(taskId);
             if (t == null) throw new ResponseStatusException(HttpStatus.NOT_FOUND, "任务不存在");
-            boolean admin = u.getIsAdmin() != null && u.getIsAdmin() == 1;
+            boolean admin = "admin".equals(authType) && u.getIsAdmin() != null && u.getIsAdmin() == 1;
+            if (!admin && !"user".equals(authType)) {
+                throw new ResponseStatusException(HttpStatus.FORBIDDEN, "无权查看该任务");
+            }
             if (!admin && (t.getUserId() == null || !t.getUserId().equals(u.getId()))) {
                 throw new ResponseStatusException(HttpStatus.FORBIDDEN, "无权查看该任务");
             }

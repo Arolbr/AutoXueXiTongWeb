@@ -334,9 +334,12 @@ public class AdminController {
     }
 
     @GetMapping("/tasks/{id}/events")
-    public Object taskEvents(@PathVariable Long id, HttpServletRequest req) {
+    public Object taskEvents(@PathVariable Long id,
+                             @RequestParam(required = false) Integer limit,
+                             @RequestParam(required = false) Long beforeSeq,
+                             HttpServletRequest req) {
         admin(req);
-        return taskService.events(id);
+        return taskService.events(id, limit, beforeSeq);
     }
 
     @DeleteMapping("/tasks/{id}")

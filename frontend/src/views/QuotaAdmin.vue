@@ -20,6 +20,50 @@ const limits = ref({ windowHours: 24, maxLaunches: 0, maxCourses: 0 });
 const grantForm = ref({ quotaType: "GENERAL", targetId: "", targetLabel: "", amount: 1, reason: "" });
 const deductForm = ref({ grantId: "", amount: 1, reason: "" });
 const refundForm = ref({ grantId: "", taskId: "", amount: 1, reason: "" });
+const grantCourses = ref<any[]>([]);
+const grantCoursesLoading = ref(false);
+const grantCoursesError = ref("");
+const refundableGrants = computed<any[]>(() => (detail.value.grants || []).filter((g: any) => Number(g.usedQuota || 0) > 0));
+const refundTaskOptions = computed<any[]>(() => {
+  const gid = Number(refundForm.value.grantId);
+  if (!gid) return [];
+  const seen = new Set<number>();
+  const out: any[] = [];
+  for (const t of (detail.value.refundTasks || [])) {
+    if (Number(t.grantId) === gid && !seen.has(Number(t.taskId))) {
+      seen.add(Number(t.taskId)); out.push(t);
+    }
+  }
+  return out;
+});
+async function loadGrantCourses() {
+  grantCourses.value = [];
+  grantCoursesError.value = "";
+  if (!userId.value) return;
+  grantCoursesLoading.value = true;
+  try {
+    grantCourses.value = await api.adminUserCourses(userId.value);
+    if (!grantCourses.value.length) grantCoursesError.value = "该用户课程列表为空";
+  } catch (e: any) {
+    grantCoursesError.value = e?.message || "读取课程失败（请确认该用户学习通登录态有效）";
+  } finally { grantCoursesLoading.value = false; }
+}
+function onGrantTypeChange() {
+  grantForm.value.targetId = "";
+  grantForm.value.targetLabel = "";
+  if (grantForm.value.quotaType === "COURSE") loadGrantCourses();
+}
+function onGrantCoursePick() {
+  const c = grantCourses.value.find((x: any) => x.key === grantForm.value.targetId);
+  grantForm.value.targetLabel = c?.title || "";
+}
+function onGrantSectionPick() {
+  const s = SECTIONS.find((x: any) => x.v === grantForm.value.targetId);
+  grantForm.value.targetLabel = s ? s.l : "";
+}
+function onRefundGrantChange() {
+  refundForm.value.taskId = "";
+}
 function localInput(d: Date) {
   const p = (n: number) => String(n).padStart(2, "0");
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}`;
@@ -179,16 +223,37 @@ async function disableCard(c: any) {
   try { await api.adminRedeemDisableCard(c.id); msg.value = "卡密已禁用"; await loadCards(); } catch (e: any) { error.value = e.message; }
 }
 async function deleteBatchRow(b: any) {
-  if (!confirm(`删除批次 #${b.id}（${b.name}）？只有从未兑换过卡密的批次可以删除。`)) return;
+  if (!confirm(`删除批次 #${b.id}（${b.name}）？无兑换记录将物理删除；含已兑换记录仅从管理员列表软删除隐藏，账目/流水/用户记录保留。`)) return;
   error.value = ""; msg.value = "";
   try { await api.adminRedeemDeleteBatch(b.id); msg.value = "批次已删除"; await loadBatches(); await loadCards(); }
   catch (e: any) { error.value = e.message; }
 }
 async function deleteCardRow(c: any) {
-  if (!confirm(`删除卡密 #${c.id}（${c.codeMask}）？已兑换的卡密不能删除。`)) return;
+  if (!confirm(`删除卡密 #${c.id}（${c.codeMask}）？未兑换/已禁用将物理删除；已兑换卡密仅从管理员列表软删除隐藏，账目/用户记录保留。`)) return;
   error.value = ""; msg.value = "";
   try { await api.adminRedeemDeleteCard(c.id); msg.value = "卡密已删除"; await loadCards(); await loadBatches(); }
   catch (e: any) { error.value = e.message; }
+}
+async function deleteAllBatches() {
+  if (!confirm("一键删除全部历史批次及卡密？未兑换的物理删除；含已兑换记录的仅从管理员列表软删除隐藏，数据库账目/额度/流水/用户记录保留。")) return;
+  error.value = ""; msg.value = "";
+  try {
+    const r = await api.adminRedeemDeleteAllBatches();
+    msg.value = `一键删除完成：已处理 ${r.deletedBatches} 个批次（已兑换账目保留）`;
+    await loadBatches(); await loadCards();
+  } catch (e: any) { error.value = e.message; }
+}
+async function deleteAllCards() {
+  if (!confirm("一键删除当前列表筛选条件下的全部卡密？未兑换/已禁用的物理删除；已兑换的仅从管理员列表软删除隐藏，账目/用户记录保留。")) return;
+  error.value = ""; msg.value = "";
+  try {
+    const p: any = {}; if (cardFilter.value.batchId) p.batchId = cardFilter.value.batchId;
+    if (cardFilter.value.status) p.status = cardFilter.value.status;
+    if (cardFilter.value.code.trim()) p.code = cardFilter.value.code.trim();
+    const r = await api.adminRedeemDeleteAllCards(p);
+    msg.value = `一键删除完成：已处理 ${r.deletedCards} 张卡密（已兑换账目保留）`;
+    await loadCards(); await loadBatches();
+  } catch (e: any) { error.value = e.message; }
 }
 async function deleteGrantRow(g: any) {
   if (!confirm(`删除额度授权 #${g.id}？只能删除未消耗且未预占的授权。`)) return;
@@ -215,6 +280,10 @@ async function loadDetail() {
     detail.value = await api.adminUserQuota(userId.value);
     grantPage.value = 1; ledgerPage.value = 1; launchPage.value = 1;
     limits.value = { windowHours: detail.value.limits?.windowHours ?? 24, maxLaunches: detail.value.limits?.maxLaunches ?? 0, maxCourses: detail.value.limits?.maxCourses ?? 0 };
+    const gids = new Set((detail.value.grants || []).map((g: any) => String(g.id)));
+    if (deductForm.value.grantId && !gids.has(String(deductForm.value.grantId))) deductForm.value.grantId = "";
+    if (refundForm.value.grantId && !gids.has(String(refundForm.value.grantId))) { refundForm.value.grantId = ""; refundForm.value.taskId = ""; }
+    if (grantForm.value.quotaType === "COURSE") loadGrantCourses();
   } catch (e: any) { error.value = e.message; }
 }
 async function saveLimits() {
@@ -223,18 +292,32 @@ async function saveLimits() {
 }
 async function adminGrant() {
   if (!userId.value) return;
+  error.value = "";
+  if (grantForm.value.quotaType === "COURSE") {
+    if (grantCoursesLoading.value) { error.value = "正在读取该用户课程列表，请稍候"; return; }
+    if (grantCoursesError.value) { error.value = "读取课程失败：" + grantCoursesError.value; return; }
+    if (!grantForm.value.targetId || !grantCourses.value.some((c: any) => c.key === grantForm.value.targetId)) { error.value = "请从该用户的课程下拉列表中选择具体课程"; return; }
+  }
+  if (grantForm.value.quotaType === "SECTION" && !grantForm.value.targetId) { error.value = "请选择板块额度（视频/文档/章节测验/作业）"; return; }
+  if (!String(grantForm.value.reason || "").trim()) { error.value = "请填写调整原因"; return; }
   try { await api.adminUserGrant(userId.value, grantForm.value); msg.value = "额度已增加并写入流水"; grantForm.value.reason = ""; await loadDetail(); } catch (e: any) { error.value = e.message; }
 }
 async function adminDeduct() {
   if (!userId.value) return;
+  error.value = "";
+  if (!deductForm.value.grantId) { error.value = "请从下拉列表选择要扣减的额度授权"; return; }
+  if (!String(deductForm.value.reason || "").trim()) { error.value = "请填写扣减原因"; return; }
   try { await api.adminUserDeduct(userId.value, deductForm.value); msg.value = "额度已扣减并写入流水"; deductForm.value.reason = ""; await loadDetail(); } catch (e: any) { error.value = e.message; }
 }
 async function adminRefund() {
   if (!userId.value) return;
+  error.value = "";
+  if (!refundForm.value.grantId) { error.value = "请从下拉列表选择要退款的额度授权"; return; }
+  if (!String(refundForm.value.reason || "").trim()) { error.value = "请填写退款原因"; return; }
   try {
     const p: any = { grantId: refundForm.value.grantId, amount: refundForm.value.amount, reason: refundForm.value.reason };
     if (refundForm.value.taskId) p.taskId = refundForm.value.taskId;
-    await api.adminUserRefund(userId.value, p); msg.value = "退款/返还已记录为独立流水"; refundForm.value.reason = ""; await loadDetail();
+    await api.adminUserRefund(userId.value, p); msg.value = "退款/返还已记录为独立流水"; refundForm.value.reason = ""; refundForm.value.taskId = ""; await loadDetail();
   } catch (e: any) { error.value = e.message; }
 }
 function typeLabel(t: string) { return t === "GENERAL" ? "通用额度" : t === "COURSE" ? "指定课程额度" : (t === "SECTION" ? "板块额度" : (t || "-")); }
@@ -332,7 +415,7 @@ onMounted(async () => { await loadSwitch(); await loadBatches(); await loadCards
       <textarea readonly :value="generated.cards.join('\n')" rows="6" />
     </div>
 
-    <h3>历史批次</h3>
+    <div class="list-head"><h3>历史批次</h3><button class="danger mini" @click="deleteAllBatches">一键删除全部批次</button></div>
     <table class="as-cards">
       <thead><tr><th>ID</th><th>名称</th><th>绑定用户</th><th>发卡时间</th><th>类型/额度</th><th>目标</th><th>总数/已兑/未兑/禁用</th><th>状态</th><th>有效期</th><th>创建</th><th>操作</th></tr></thead>
       <tbody>
@@ -350,7 +433,7 @@ onMounted(async () => { await loadSwitch(); await loadBatches(); await loadCards
     </table>
     <PagerBar v-model:page="batchPage" :page-count="batchPages" :total="batches.length" />
 
-    <h3>卡密查询 / 单张管理</h3>
+    <div class="list-head"><h3>卡密查询 / 单张管理</h3><button class="danger mini" @click="deleteAllCards">一键删除全部卡密</button></div>
     <div class="bar wrap">
       <select v-model="cardFilter.batchId"><option value="">全部批次</option><option v-for="b in batches" :key="b.id" :value="b.id">#{{ b.id }} {{ b.name }}</option></select>
       <select v-model="cardFilter.status"><option value="">全部状态</option><option value="UNUSED">未兑换</option><option value="REDEEMED">已兑换（已失效）</option><option value="DISABLED">已禁用</option></select>
@@ -405,25 +488,61 @@ onMounted(async () => { await loadSwitch(); await loadBatches(); await loadCards
 
       <div class="card">
         <h4>管理员手动调整额度（全部必须填写原因并记流水）</h4>
+        <h5>增加额度</h5>
         <div class="form-grid">
-          <label>增加额度-类型<select v-model="grantForm.quotaType"><option value="GENERAL">通用额度</option><option value="COURSE">指定课程额度</option><option value="SECTION">板块额度</option></select></label>
-          <label>目标（指定课程填课程 stable key；板块填 video/document/quiz/homework）<input v-model="grantForm.targetId" :disabled="grantForm.quotaType === 'GENERAL'" placeholder="课程 stable key，或 video/document/quiz/homework" /></label>
-          <label>目标名称<input v-model="grantForm.targetLabel" placeholder="可选" /></label>
-          <label>数量<input v-model.number="grantForm.amount" type="number" min="1" /></label>
-          <label>原因<input v-model="grantForm.reason" placeholder="必填" /></label>
+          <label>额度类型
+            <select v-model="grantForm.quotaType" @change="onGrantTypeChange">
+              <option value="GENERAL">通用额度（任意课程/板块）</option>
+              <option value="COURSE">指定课程额度</option>
+              <option value="SECTION">板块额度（细分视频/文档/章节测验/作业）</option>
+            </select>
+          </label>
+          <label v-if="grantForm.quotaType === 'COURSE'">选择具体课程（来自该用户学习通课程列表）
+            <select v-model="grantForm.targetId" @change="onGrantCoursePick" :disabled="grantCoursesLoading || !!grantCoursesError || !grantCourses.length">
+              <option value="">{{ grantCoursesLoading ? "正在读取该用户课程…" : (grantCoursesError ? "读取课程失败" : (!grantCourses.length ? "该用户课程列表为空" : "请选择具体课程")) }}</option>
+              <option v-for="c in grantCourses" :key="c.key" :value="c.key">{{ c.title }}（{{ c.key }}）</option>
+            </select>
+            <span v-if="grantCoursesError" class="hint err-text">{{ grantCoursesError }}，请让该用户重新登录后再试。<button type="button" class="mini retry" @click="loadGrantCourses">重新读取课程</button></span>
+            <span v-else-if="grantForm.targetId" class="hint">已选课程：{{ grantForm.targetLabel }}（key: {{ grantForm.targetId }}）</span>
+          </label>
+          <label v-if="grantForm.quotaType === 'SECTION'">选择板块额度细分
+            <select v-model="grantForm.targetId" @change="onGrantSectionPick">
+              <option value="">请选择板块额度</option>
+              <option v-for="s in SECTIONS" :key="s.v" :value="s.v">{{ s.l }}额度</option>
+            </select>
+          </label>
+          <label>数量（门数）<input v-model.number="grantForm.amount" type="number" min="1" /></label>
+          <label>原因（必填）<input v-model="grantForm.reason" placeholder="必填，将记录到额度流水" /></label>
         </div>
-        <div class="bar"><button class="primary" @click="adminGrant">增加授权</button></div>
+        <div class="bar"><span class="hint" v-if="grantForm.targetLabel">适用范围：{{ grantForm.targetLabel }}</span><button class="primary" @click="adminGrant">增加授权</button></div>
+        <h5>扣减额度</h5>
         <div class="form-grid">
-          <label>扣减额度-授权ID（留空按类型/目标）<input v-model="deductForm.grantId" placeholder="可选" /></label>
-          <label>数量<input v-model.number="deductForm.amount" type="number" min="1" /></label>
-          <label>原因<input v-model="deductForm.reason" placeholder="必填" /></label>
+          <label>选择要扣减的额度授权
+            <select v-model="deductForm.grantId" :disabled="!detail.grants?.length">
+              <option value="">{{ detail.grants?.length ? "请选择额度授权" : "该用户暂无可用额度授权" }}</option>
+              <option v-for="g in detail.grants" :key="g.id" :value="String(g.id)">{{ typeLabel(g.quotaType) }} · {{ g.targetLabel || secLabel(g.targetId) || "全部课程/板块" }} · 可用 {{ g.availableQuota }} 门</option>
+            </select>
+          </label>
+          <label>扣减数量（门数）<input v-model.number="deductForm.amount" type="number" min="1" /></label>
+          <label>原因（必填）<input v-model="deductForm.reason" placeholder="必填，将记录到额度流水" /></label>
         </div>
         <div class="bar"><button class="danger" @click="adminDeduct">扣减可用额度</button></div>
+        <h5>退款 / 返还额度</h5>
         <div class="form-grid">
-          <label>退款/返还-授权ID（必填）<input v-model="refundForm.grantId" placeholder="grantId" /></label>
-          <label>关联任务ID（可选）<input v-model="refundForm.taskId" placeholder="taskId" /></label>
-          <label>数量<input v-model.number="refundForm.amount" type="number" min="1" /></label>
-          <label>原因<input v-model="refundForm.reason" placeholder="必填" /></label>
+          <label>选择要退款的额度授权（仅显示已消耗）
+            <select v-model="refundForm.grantId" @change="onRefundGrantChange" :disabled="!refundableGrants.length">
+              <option value="">{{ refundableGrants.length ? "请选择已消耗的额度授权" : "该用户暂无已消耗的额度授权可退款" }}</option>
+              <option v-for="g in refundableGrants" :key="g.id" :value="String(g.id)">{{ typeLabel(g.quotaType) }} · {{ g.targetLabel || secLabel(g.targetId) || "全部课程/板块" }} · 已消耗 {{ g.usedQuota }} / 总 {{ g.totalQuota }} 门</option>
+            </select>
+          </label>
+          <label>关联任务（可选，动态来自真实消费明细）
+            <select v-model="refundForm.taskId" :disabled="!refundTaskOptions.length">
+              <option value="">{{ refundTaskOptions.length ? "不关联任务（仅按授权退款）" : "该授权暂无关联消费任务" }}</option>
+              <option v-for="t in refundTaskOptions" :key="t.taskId" :value="String(t.taskId)">任务 #{{ t.taskId }}</option>
+            </select>
+          </label>
+          <label>退款数量（门数）<input v-model.number="refundForm.amount" type="number" min="1" /></label>
+          <label>原因（必填）<input v-model="refundForm.reason" placeholder="必填，将记录到独立退款流水" /></label>
         </div>
         <div class="bar"><button @click="adminRefund">退款 / 返还（独立流水）</button></div>
       </div>
@@ -460,7 +579,11 @@ onMounted(async () => { await loadSwitch(); await loadBatches(); await loadCards
 <style scoped>
 .qa { max-width: 1180px; }
 .qa h3 { margin: 20px 0 10px; color: #dfe9ff; font-size: 16px; }
+.list-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.list-head h3 { margin: 20px 0 10px; }
 .qa h4 { margin: 10px 0 8px; color: #b7c6dd; font-size: 13px; }
+.qa h5 { margin: 14px 0 4px; color: #cfe0ff; font-size: 12.5px; font-weight: 600; }
+.qa h5:first-of-type { margin-top: 8px; }
 .card { background: #141a24; border: 1px solid #222a37; border-radius: 14px; padding: 14px 16px; margin: 10px 0; }
 .switch-card { display: flex; align-items: center; justify-content: space-between; gap: 18px; flex-wrap: wrap; }
 .switch-card h3 { margin: 0 0 6px; }

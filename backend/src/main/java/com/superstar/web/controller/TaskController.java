@@ -100,9 +100,12 @@ public class TaskController {
     }
 
     @GetMapping("/{id}/events")
-    public List<TaskEvent> events(@PathVariable Long id, HttpServletRequest req) {
+    public List<TaskEvent> events(@PathVariable Long id,
+                                  @RequestParam(required = false) Integer limit,
+                                  @RequestParam(required = false) Long beforeSeq,
+                                  HttpServletRequest req) {
         requireOwner(id, (AppUser) req.getAttribute("appUser"));
-        return service.events(id);
+        return service.events(id, limit, beforeSeq);
     }
 
     @PostMapping("/{id}/captcha")

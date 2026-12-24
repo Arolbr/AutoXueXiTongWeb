@@ -1,0 +1,15 @@
+# 生产环境配置：SPRING_PROFILES_ACTIVE=prod 时生效
+spring:
+  datasource:
+    # 生产必须通过环境变量提供独立数据库账号密码，不使用仓库默认的 superstar/superstar
+    username: ${DB_USER}
+    password: ${DB_PASSWORD}
+server:
+  error:
+    include-message: never
+    include-stacktrace: never
+    include-exception: false
+superstar:
+  # 生产主密钥必须由外部提供（Base64 32 字节），不得落库到同一个业务数据库
+  secret-key: ${SUPERSTAR_SECRET_KEY}
+  require-external-secret: true

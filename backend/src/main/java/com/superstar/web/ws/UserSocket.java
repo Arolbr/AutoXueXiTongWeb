@@ -3,6 +3,7 @@ package com.superstar.web.ws;
 import com.superstar.web.entity.AppUser;
 import com.superstar.web.mapper.AppUserMapper;
 import com.superstar.web.service.WsTicketService;
+import com.superstar.web.service.WsMetrics;
 import org.springframework.stereotype.Component;
 import org.springframework.web.socket.CloseStatus;
 import org.springframework.web.socket.TextMessage;
@@ -31,14 +32,16 @@ public class UserSocket extends TextWebSocketHandler {
 
     private final AppUserMapper userMapper;
     private final WsTicketService tickets;
+    private final WsMetrics metrics;
     /** userId -> 该用户的全部标签页 */
     private final Map<Long, Set<WebSocketSession>> sessions = new ConcurrentHashMap<>();
     /** 会话 -> 用户（断开时按这个移除，不依赖已关闭会话的 URI） */
     private final Map<WebSocketSession, Long> owner = new ConcurrentHashMap<>();
 
-    public UserSocket(AppUserMapper userMapper, WsTicketService tickets) {
+    public UserSocket(AppUserMapper userMapper, WsTicketService tickets, WsMetrics metrics) {
         this.userMapper = userMapper;
         this.tickets = tickets;
+        this.metrics = metrics;
     }
 
     @Override
@@ -53,10 +56,12 @@ public class UserSocket extends TextWebSocketHandler {
         }
         owner.put(session, u.getId());
         sessions.computeIfAbsent(u.getId(), k -> ConcurrentHashMap.newKeySet()).add(session);
+        metrics.opened("user", session, u.getId());
     }
 
     @Override
     public void afterConnectionClosed(WebSocketSession session, CloseStatus status) {
+        metrics.closed("user", session);
         Long userId = owner.remove(session);
         if (userId == null) return;
         Set<WebSocketSession> set = sessions.get(userId);
@@ -86,6 +91,7 @@ public class UserSocket extends TextWebSocketHandler {
         String payload = "{\"type\":\"banned\"}";
         for (WebSocketSession s : set) {
             owner.remove(s);
+            metrics.closed("user", s);
             try {
                 if (s.isOpen()) s.sendMessage(new TextMessage(payload));
             } catch (Exception ignored) {

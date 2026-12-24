@@ -17,6 +17,7 @@ import java.security.SecureRandom;
 import java.util.Arrays;
 import java.util.Base64;
 import java.util.List;
+import java.util.ArrayList;
 
 /**
  * 配置里敏感字段（目前只有 [ai] api_key）的落库加密。
@@ -42,15 +43,49 @@ public class SecretCipher {
     private static final String DB_TABLE = "sys_secret";
 
     private final SecretKey key;
+    /** 密钥轮换时的旧主密钥（只用于解密历史密文，重新保存时会用当前主密钥加密）。 */
+    private final List<SecretKey> previousKeys = new ArrayList<>();
     /** 旧版 data/secret.key（仅用于兼容迁移，不再作为首选存储）。 */
     private final SecretKey legacyKey;
     private final SecureRandom random = new SecureRandom();
     private final JdbcTemplate jdbc;
 
-    public SecretCipher(@Value("${superstar.secret-key:}") String configured, JdbcTemplate jdbc) {
+    /** 兼容旧测试/手工构造：默认开发模式（允许 sys_secret 自动初始化）。 */
+    public SecretCipher(String configured, JdbcTemplate jdbc) {
+        this(configured, "", false, "", "", jdbc);
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public SecretCipher(
+            @Value("${superstar.secret-key:${SUPERSTAR_SECRET_KEY:}}") String configured,
+            @Value("${superstar.secret-key-previous:${SUPERSTAR_SECRET_KEY_PREVIOUS:}}") String previous,
+            @Value("${superstar.require-external-secret:false}") boolean requireExternal,
+            @Value("${spring.profiles.active:}") String profiles,
+            @Value("${superstar.env:${SUPERSTAR_ENV:}}") String env,
+            JdbcTemplate jdbc) {
         this.jdbc = jdbc;
+        boolean production = requireExternal
+                || (profiles != null && profiles.toLowerCase().contains("prod"))
+                || "production".equalsIgnoreCase(env == null ? "" : env.trim())
+                || "prod".equalsIgnoreCase(env == null ? "" : env.trim());
+        if (production && (configured == null || configured.isBlank())) {
+            throw new IllegalStateException(
+                    "生产环境必须通过环境变量 SUPERSTAR_SECRET_KEY（或 superstar.secret-key）提供外部主密钥："
+                            + "必须是 Base64 编码的 32 字节密钥，不能再把主密钥自动保存到业务数据库 sys_secret");
+        }
         byte[] primary = material(configured);
         this.key = new SecretKeySpec(primary, "AES");
+        if (previous != null && !previous.isBlank()) {
+            for (String part : previous.split(",")) {
+                String p = part.trim();
+                if (p.isEmpty()) continue;
+                byte[] b = decodeKey(p);
+                if (b == null || b.length != 32) {
+                    throw new IllegalArgumentException("superstar.secret-key-previous 必须是逗号分隔的 Base64 编码 32 字节旧密钥");
+                }
+                this.previousKeys.add(new SecretKeySpec(b, "AES"));
+            }
+        }
         byte[] legacyBytes = readFileKey();
         this.legacyKey = (legacyBytes != null && !Arrays.equals(legacyBytes, primary))
                 ? new SecretKeySpec(legacyBytes, "AES") : null;
@@ -173,6 +208,10 @@ public class SecretCipher {
         if (!isEncrypted(stored)) return stored;
         String plain = decryptWith(key, stored);
         if (plain != null) return plain;
+        for (SecretKey old : previousKeys) {
+            plain = decryptWith(old, stored);
+            if (plain != null) return plain;
+        }
         if (legacyKey != null) {
             plain = decryptWith(legacyKey, stored);
             if (plain != null) return plain;

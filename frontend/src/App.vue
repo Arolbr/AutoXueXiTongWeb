@@ -36,8 +36,8 @@ function diag(where: string) {
     logged: logged.value,
     admin: adminMode.value,
     mode: localStorage.getItem("mode"),
-    token: (localStorage.getItem("token") || "").slice(0, 6),
-    adminToken: (localStorage.getItem("admin_token") || "").slice(0, 6)
+    hasUserToken: !!localStorage.getItem("token"),
+    hasAdminToken: !!localStorage.getItem("admin_token")
   });
 }
 (window as any).__diag = diag;
@@ -156,17 +156,20 @@ function refreshBg() {
 }
 
 async function loadBgSetting() {
-  try {
-    const r: any = await api.settings();
-    const src = r?.adv?.["ui.background"];
-    if (typeof src === "string" && src) {
-      bgSource.value = normalizeBg(src);
-      localStorage.setItem("bg_source", bgSource.value);
+  if (!adminMode.value) {
+    try {
+      const r: any = await api.settings();
+      const src = r?.adv?.["ui.background"];
+      if (typeof src === "string" && src) {
+        bgSource.value = normalizeBg(src);
+        localStorage.setItem("bg_source", bgSource.value);
+      }
+    } catch {
+      // 没登录 / 没配置就用本地缓存
     }
-  } catch {
-    // 没登录 / 没配置就用本地缓存
   }
   applyBg();
+  window.addEventListener("superstar:bg", onBgChanged as EventListener);
 }
 
 watch(bgSource, applyBg);
@@ -253,7 +256,7 @@ onMounted(() => {
   if (logged.value) loadBgSetting();
   // 心跳：页面闲着的时候也要能发现会话过期（否则用户挂一晚上，第二天点什么都报错）
   heartbeat = window.setInterval(async () => {
-    if (!logged.value) return;
+    if (!logged.value || adminMode.value) return;
     try {
       await api.quota();
     } catch { /* 401 已在 api.ts 里派发事件 */ }

@@ -217,6 +217,7 @@ export const api = {
   adminUserRefund: (id: number, payload: any) =>
     req<any>(`/api/admin/quota/users/${id}/refund`, { method: "POST", body: JSON.stringify(payload) }),
   adminTaskQuota: (id: number) => req<any[]>(`/api/admin/quota/tasks/${id}/details`)
+  ,adminHealth: () => req<any>("/api/admin/health")
   ,quotaHideRedemption: (cardId: number) => req<any>(`/api/quota/redemptions/${cardId}`, { method: "DELETE" }),
   quotaHideLedger: (ledgerId: number) => req<any>(`/api/quota/ledger/${ledgerId}`, { method: "DELETE" }),
   adminRedeemDeleteBatch: (id: number) => req<any>(`/api/admin/redeem/batches/${id}`, { method: "DELETE" }),
@@ -224,4 +225,13 @@ export const api = {
   adminQuotaDeleteGrant: (id: number) => req<any>(`/api/admin/quota/grants/${id}`, { method: "DELETE" }),
   adminQuotaHideLedger: (id: number) => req<any>(`/api/admin/quota/ledger/${id}`, { method: "DELETE" }),
   adminQuotaDeleteLaunch: (id: number) => req<any>(`/api/admin/quota/launches/${id}`, { method: "DELETE" })
+  ,adminRedeemDeleteAllBatches: () => req<any>("/api/admin/redeem/batches", { method: "DELETE" }),
+  adminRedeemDeleteAllCards: (params?: { batchId?: number | ""; status?: string; code?: string }) => {
+    const q = new URLSearchParams();
+    if (params?.batchId) q.set("batchId", String(params.batchId));
+    if (params?.status) q.set("status", params.status);
+    if (params?.code) q.set("code", params.code);
+    const qs = q.toString();
+    return req<any>(`/api/admin/redeem/cards${qs ? "?" + qs : ""}`, { method: "DELETE" });
+  }
 };

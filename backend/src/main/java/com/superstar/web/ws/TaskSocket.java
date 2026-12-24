@@ -6,6 +6,7 @@ import com.superstar.web.entity.TaskEntity;
 import com.superstar.web.mapper.AppUserMapper;
 import com.superstar.web.mapper.TaskMapper;
 import com.superstar.web.service.WsTicketService;
+import com.superstar.web.service.WsMetrics;
 import org.springframework.stereotype.Component;
 import org.springframework.web.socket.CloseStatus;
 import org.springframework.web.socket.TextMessage;
@@ -40,11 +41,14 @@ public class TaskSocket extends TextWebSocketHandler {
     private final TaskMapper taskMapper;
     private final AppUserMapper userMapper;
     private final WsTicketService tickets;
+    private final WsMetrics metrics;
+    private final Map<WebSocketSession, Long> sessionOnlineUser = new ConcurrentHashMap<>();
 
-    public TaskSocket(TaskMapper taskMapper, AppUserMapper userMapper, WsTicketService tickets) {
+    public TaskSocket(TaskMapper taskMapper, AppUserMapper userMapper, WsTicketService tickets, WsMetrics metrics) {
         this.taskMapper = taskMapper;
         this.userMapper = userMapper;
         this.tickets = tickets;
+        this.metrics = metrics;
     }
 
     @Override
@@ -67,10 +71,16 @@ public class TaskSocket extends TextWebSocketHandler {
         }
         owner.put(session, taskId);
         rooms.computeIfAbsent(taskId, k -> ConcurrentHashMap.newKeySet()).add(session);
+        boolean admin = u.getIsAdmin() != null && u.getIsAdmin() == 1;
+        Long onlineUid = admin ? null : u.getId();
+        if (onlineUid != null) sessionOnlineUser.put(session, onlineUid);
+        metrics.opened("task", session, onlineUid);
     }
 
     @Override
     public void afterConnectionClosed(WebSocketSession session, CloseStatus status) {
+        sessionOnlineUser.remove(session);
+        metrics.closed("task", session);
         Long taskId = owner.remove(session);
         if (taskId == null) return;
         Set<WebSocketSession> set = rooms.get(taskId);

@@ -1,4 +1,4 @@
-﻿#!/usr/bin/env bash
+#!/usr/bin/env bash
 set -e
 cd "$(dirname "$0")"
 
@@ -67,4 +67,4 @@ else
 fi
 
 trap '[ -n "$NGROK_PID" ] && kill "$NGROK_PID" 2>/dev/null' EXIT
-exec java -Xmx1g -Dfile.encoding=UTF-8 -jar superstar-web-0.1.0.jar --server.port="${PORT}"
+exec java -Xmx1g -Dfile.encoding=UTF-8 -jar superstar-web-0.1.5.jar --server.port="${PORT}"

@@ -199,6 +199,8 @@ public class QuotaService {
         ensureColumn("task", "user_deleted", "ALTER TABLE task ADD COLUMN user_deleted TINYINT NOT NULL DEFAULT 0");
         ensureColumn("task", "admin_deleted", "ALTER TABLE task ADD COLUMN admin_deleted TINYINT NOT NULL DEFAULT 0");
         ensureColumn("redeem_card", "user_hidden", "ALTER TABLE redeem_card ADD COLUMN user_hidden TINYINT NOT NULL DEFAULT 0");
+        ensureColumn("redeem_card_batch", "admin_deleted", "ALTER TABLE redeem_card_batch ADD COLUMN admin_deleted TINYINT NOT NULL DEFAULT 0");
+        ensureColumn("redeem_card", "admin_deleted", "ALTER TABLE redeem_card ADD COLUMN admin_deleted TINYINT NOT NULL DEFAULT 0");
         ensureColumn("user_quota_grant", "deleted", "ALTER TABLE user_quota_grant ADD COLUMN deleted TINYINT NOT NULL DEFAULT 0");
         ensureColumn("user_quota_ledger", "user_hidden", "ALTER TABLE user_quota_ledger ADD COLUMN user_hidden TINYINT NOT NULL DEFAULT 0");
         ensureColumn("user_quota_ledger", "admin_hidden", "ALTER TABLE user_quota_ledger ADD COLUMN admin_hidden TINYINT NOT NULL DEFAULT 0");
@@ -485,9 +487,9 @@ public class QuotaService {
     }
 
     public List<Map<String, Object>> listBatches() {
-        return jdbc.query("SELECT b.*, bu.cx_name bound_user_name, (SELECT COUNT(*) FROM redeem_card c WHERE c.batch_id=b.id AND c.status='UNUSED') unused_count,"
-                        + "(SELECT COUNT(*) FROM redeem_card c WHERE c.batch_id=b.id AND c.status='DISABLED') disabled_count "
-                        + "FROM redeem_card_batch b LEFT JOIN app_user bu ON bu.id=b.bound_user_id ORDER BY b.id DESC LIMIT 500",
+        return jdbc.query("SELECT b.*, bu.cx_name bound_user_name, (SELECT COUNT(*) FROM redeem_card c WHERE c.batch_id=b.id AND c.admin_deleted=0 AND c.status='UNUSED') unused_count,"
+                        + "(SELECT COUNT(*) FROM redeem_card c WHERE c.batch_id=b.id AND c.admin_deleted=0 AND c.status='DISABLED') disabled_count "
+                        + "FROM redeem_card_batch b LEFT JOIN app_user bu ON bu.id=b.bound_user_id WHERE b.admin_deleted=0 ORDER BY b.id DESC LIMIT 500",
                 (rs, i) -> {
                     Map<String, Object> m = new LinkedHashMap<>();
                     m.put("id", rs.getLong("id"));
@@ -516,7 +518,7 @@ public class QuotaService {
     public List<Map<String, Object>> listCards(Long batchId, String status, String codeQuery) {
         StringBuilder sql = new StringBuilder("SELECT c.*, b.name batch_name, u.cx_username redeemed_account, u.cx_name redeemed_name, bu.cx_name bound_user_name "
                 + "FROM redeem_card c LEFT JOIN redeem_card_batch b ON b.id=c.batch_id LEFT JOIN app_user u ON u.id=c.redeemed_by "
-                + "LEFT JOIN app_user bu ON bu.id=c.bound_user_id WHERE 1=1");
+                + "LEFT JOIN app_user bu ON bu.id=c.bound_user_id WHERE c.admin_deleted=0");
         List<Object> args = new ArrayList<>();
         if (batchId != null && batchId > 0) { sql.append(" AND c.batch_id=?"); args.add(batchId); }
         if (status != null && !status.isBlank()) { sql.append(" AND c.status=?"); args.add(status.trim().toUpperCase()); }
@@ -751,6 +753,13 @@ public class QuotaService {
                     m.put("reservedAt", fmt(rs.getTimestamp("reserved_at")));
                     m.put("confirmedAt", fmt(rs.getTimestamp("confirmed_at")));
                     m.put("releasedAt", fmt(rs.getTimestamp("released_at")));
+                    return m;
+                }, userId));
+        out.put("refundTasks", jdbc.query("SELECT DISTINCT task_id,grant_id FROM task_quota_detail WHERE user_id=? AND task_id IS NOT NULL AND grant_id IS NOT NULL ORDER BY task_id DESC LIMIT 200",
+                (rs, i) -> {
+                    Map<String, Object> m = new LinkedHashMap<>();
+                    m.put("taskId", rs.getLong("task_id"));
+                    m.put("grantId", rs.getLong("grant_id"));
                     return m;
                 }, userId));
         return out;
@@ -1115,12 +1124,29 @@ public class QuotaService {
             List<Map<String, Object>> rows = jdbc.queryForList("SELECT id,name,status FROM redeem_card_batch WHERE id=? FOR UPDATE", batchId);
             if (rows.isEmpty()) throw new ResponseStatusException(HttpStatus.NOT_FOUND, "批次不存在");
             int redeemed = jdbc.queryForObject("SELECT COUNT(*) FROM redeem_card WHERE batch_id=? AND status='REDEEMED'", Integer.class, batchId);
-            if (redeemed > 0) throw bad("该批次已有 " + redeemed + " 张卡密被兑换，为保留账目记录不能删除（可作废未兑换卡密）");
-            jdbc.update("DELETE FROM redeem_card WHERE batch_id=?", batchId);
-            jdbc.update("DELETE FROM redeem_card_batch WHERE id=?", batchId);
-            audit(adminId, "DELETE_BATCH", batchId, "删除批次 " + rows.get(0).get("name"), String.valueOf(rows.get(0).get("status")), "DELETED");
+            if (redeemed > 0) {
+                // 含已兑换记录：不抹除账目，改为管理员端软删除隐藏；未兑换卡密同时禁用，已兑换记录/流水/用户记录保留
+                jdbc.update("UPDATE redeem_card SET admin_deleted=1 WHERE batch_id=?", batchId);
+                jdbc.update("UPDATE redeem_card SET status='DISABLED',disabled_at=?,disabled_by=? WHERE batch_id=? AND status='UNUSED'", ts(now()), adminId, batchId);
+                jdbc.update("UPDATE redeem_card_batch SET admin_deleted=1,status='VOIDED' WHERE id=?", batchId);
+                audit(adminId, "HIDE_BATCH", batchId, "软删除含已兑换记录的批次 " + rows.get(0).get("name") + "（已兑换 " + redeemed + " 张，账目保留）", String.valueOf(rows.get(0).get("status")), "ADMIN_HIDDEN");
+            } else {
+                jdbc.update("DELETE FROM redeem_card WHERE batch_id=?", batchId);
+                jdbc.update("DELETE FROM redeem_card_batch WHERE id=?", batchId);
+                audit(adminId, "DELETE_BATCH", batchId, "删除批次 " + rows.get(0).get("name"), String.valueOf(rows.get(0).get("status")), "DELETED");
+            }
             return Map.of("ok", true);
         });
+    }
+
+    /** 一键删除全部历史批次（未兑换的物理删除；含已兑换记录的批次软删除隐藏，已兑换账目/额度/流水保留）。 */
+    public Map<String, Object> deleteAllBatches(long adminId) {
+        List<Long> ids = jdbc.queryForList("SELECT id FROM redeem_card_batch WHERE admin_deleted=0 ORDER BY id", Long.class);
+        int n = 0;
+        for (Long id : ids) {
+            try { deleteBatch(adminId, id); n++; } catch (Exception ignored) {}
+        }
+        return Map.of("ok", true, "deletedBatches", n);
     }
 
     /** 管理员删除单张卡密：已兑换的不能删除（保留历史与额度来源），未兑换/已禁用可删除。 */
@@ -1129,11 +1155,32 @@ public class QuotaService {
             List<Map<String, Object>> rows = jdbc.queryForList("SELECT id,status FROM redeem_card WHERE id=? FOR UPDATE", cardId);
             if (rows.isEmpty()) throw new ResponseStatusException(HttpStatus.NOT_FOUND, "卡密不存在");
             String st = String.valueOf(rows.get(0).get("status"));
-            if ("REDEEMED".equals(st)) throw bad("已兑换的卡密不能删除，历史记录与额度来源需要保留");
-            jdbc.update("DELETE FROM redeem_card WHERE id=?", cardId);
-            audit(adminId, "DELETE_CARD", cardId, "删除未兑换/已禁用卡密", st, "DELETED");
+            if ("REDEEMED".equals(st)) {
+                // 已兑换：仅从管理员端软删除隐藏；数据库、用户兑换记录、额度来源与流水保留
+                jdbc.update("UPDATE redeem_card SET admin_deleted=1 WHERE id=?", cardId);
+                audit(adminId, "HIDE_CARD", cardId, "软删除已兑换卡密（账目/用户记录保留）", st, "ADMIN_HIDDEN");
+            } else {
+                jdbc.update("DELETE FROM redeem_card WHERE id=?", cardId);
+                audit(adminId, "DELETE_CARD", cardId, "删除未兑换/已禁用卡密", st, "DELETED");
+            }
             return Map.of("ok", true);
         });
+    }
+
+    /** 一键删除卡密列表（可按当前筛选批次数/状态/完整卡密；已兑换的软删除隐藏，未兑换/已禁用物理删除）。 */
+    public Map<String, Object> deleteAllCards(long adminId, Long batchId, String status, String codeQuery) {
+        StringBuilder sql = new StringBuilder("SELECT id FROM redeem_card WHERE admin_deleted=0");
+        List<Object> args = new ArrayList<>();
+        if (batchId != null && batchId > 0) { sql.append(" AND batch_id=?"); args.add(batchId); }
+        if (status != null && !status.isBlank()) { sql.append(" AND status=?"); args.add(status.trim().toUpperCase()); }
+        if (codeQuery != null && !codeQuery.isBlank()) { sql.append(" AND code_hash=?"); args.add(sha256(normalizeCode(codeQuery))); }
+        sql.append(" ORDER BY id");
+        List<Long> ids = jdbc.queryForList(sql.toString(), Long.class, args.toArray());
+        int n = 0;
+        for (Long id : ids) {
+            try { deleteCard(adminId, id); n++; } catch (Exception ignored) {}
+        }
+        return Map.of("ok", true, "deletedCards", n);
     }
 
     /** 管理员删除额度授权：只能删除未消耗且未预占的授权（软删除，隐藏余额列表但保留流水审计）。 */

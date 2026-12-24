@@ -16,8 +16,40 @@ const ok = ref("");
 const cfgOpen = ref(false);
 const cfgUser = ref<any>(null);
 const cfgJson = ref("");
+// ---- 查看学生额度弹窗 ----
+const quotaOpen = ref(false);
+const quotaUser = ref<any>(null);
+const quotaData = ref<any>(null);
+const quotaLoading = ref(false);
+const quotaError = ref("");
+async function showQuota(u: any) {
+  quotaUser.value = u;
+  quotaOpen.value = true;
+  quotaData.value = null;
+  quotaError.value = "";
+  quotaLoading.value = true;
+  try { quotaData.value = await api.adminUserQuota(u.id); }
+  catch (e: any) { quotaError.value = e.message || "读取额度失败"; }
+  finally { quotaLoading.value = false; }
+}
+function quotaTypeLabel(t: string) {
+  return t === "GENERAL" ? "通用额度" : t === "COURSE" ? "指定课程额度" : t === "SECTION" ? "板块额度" : (t || "-");
+}
+function quotaTargetLabel(g: any) {
+  if (g.targetLabel) return g.targetLabel;
+  const sec: Record<string, string> = { video: "视频额度", document: "文档额度", quiz: "章节测验额度", homework: "作业额度" };
+  return sec[g.targetId] || g.targetId || "全部课程/板块";
+}
+function sumQuota(type: string) {
+  return (quotaData.value?.grants || []).filter((g: any) => g.quotaType === type)
+    .reduce((s: number, g: any) => s + Number(g.availableQuota || 0), 0);
+}
 const page = ref(1);
 const adminTab = ref<"main" | "quota">("main");
+const health = ref<any>(null);
+async function loadHealth() {
+  try { health.value = await api.adminHealth(); } catch { /* 健康面板失败不影响主功能 */ }
+}
 
 // ---- 用户列表：搜索 + 分页 ----
 const userKeyword = ref("");
@@ -281,8 +313,15 @@ function avgDur(n: any): string {
 let closeWs: (() => void) | null = null;
 onMounted(() => {
   refresh();
+  loadHealth();
   closeWs = connectAdmin(
     (evt: any) => {
+      if (evt && evt.type === "health") {
+        health.value = evt.data;
+        wsTicks.value++;
+        wsLast.value = new Date().toLocaleTimeString();
+        return;
+      }
       wsTicks.value++;
       wsLast.value = new Date().toLocaleTimeString();
       // 进度扫描完成：只刷新对应课程那一行（命中 Redis，毫秒级）
@@ -334,6 +373,32 @@ onBeforeUnmount(() => {
     <p v-if="ok" class="ok">{{ ok }}</p>
     <p v-if="error" class="err">{{ error }}</p>
 
+    <div class="card health-card">
+      <div class="health-head">
+        <h2>系统健康监控</h2>
+        <button class="mini" @click="loadHealth">刷新</button>
+      </div>
+      <template v-if="health">
+        <div class="health-grid">
+          <div><span>JVM 运行</span><strong>{{ Math.floor((health.jvm?.uptimeSeconds || 0) / 60) }} 分钟</strong></div>
+          <div><span>JVM 内存</span><strong>{{ health.jvm?.heapUsedMb }} / {{ health.jvm?.heapMaxMb }} MB（{{ health.jvm?.heapUsedPercent }}%）</strong></div>
+          <div><span>线程数</span><strong>{{ health.jvm?.threadCount }}（峰值 {{ health.jvm?.peakThreadCount }}）</strong></div>
+          <div><span>系统 CPU</span><strong>{{ health.system?.cpuLoadPercent ?? health.jvm?.systemLoadAverage ?? "未检测" }}{{ health.system?.cpuLoadPercent != null ? "%" : "" }}</strong></div>
+          <div><span>系统内存</span><strong>{{ health.system?.memoryUsedPercent != null ? health.system.memoryUsedPercent + "%" : "未检测" }}</strong></div>
+          <div><span>磁盘剩余</span><strong>{{ health.disk?.freeMb }} MB（已用 {{ health.disk?.usedPercent }}%）</strong></div>
+          <div><span>数据库</span><strong :class="health.database?.ok ? 'h-ok' : 'h-bad'">{{ health.database?.ok ? "正常 " + health.database?.latencyMs + " ms" : "连接异常" }}</strong></div>
+          <div><span>Redis</span><strong :class="health.redis?.ok ? 'h-ok' : 'h-bad'">{{ health.redis?.ok ? "正常 " + health.redis?.latencyMs + " ms" : (health.redis?.error || "连接异常") }}</strong></div>
+          <div><span>WebSocket 连接</span><strong>{{ health.websocket?.total ?? "-" }} <small class="h-sub">用户 {{ health.websocket?.user ?? 0 }} / 管理 {{ health.websocket?.admin ?? 0 }} / 任务 {{ health.websocket?.task ?? 0 }} / 登录 {{ health.websocket?.login ?? 0 }}</small></strong></div>
+          <div><span>在线用户</span><strong>{{ health.websocket?.onlineUsers ?? "-" }} 人</strong></div>
+          <div><span>运行中 / 排队</span><strong>{{ health.tasks?.running }} / {{ health.tasks?.queuePending }}</strong></div>
+          <div><span>Python / Chrome 子进程</span><strong>{{ health.processes?.pythonChildProcesses }} / {{ health.processes?.chromeDescendantProcesses }}</strong></div>
+          <div><span>最近任务启动</span><strong>{{ health.tasks?.lastStartedAt || "-" }}</strong></div>
+        </div>
+        <p class="hint">通过管理端 WebSocket 实时推送（约每 3 秒），只读真实运行数据；WebSocket 连接数、在线用户、Redis、JVM、磁盘、数据库与任务均为实时采集。</p>
+      </template>
+      <p v-else class="hint">正在读取健康状态…</p>
+    </div>
+
     <h2>同时运行上限</h2>
     <div class="row-form">
       <input v-model.number="conc.poolSize" type="number" min="1" max="20" class="q" />
@@ -380,7 +445,10 @@ onBeforeUnmount(() => {
             <span v-else class="small off">未配置</span>
             <button class="mini" @click="showConfig(u)">查看</button>
           </td>
-          <td data-label="操作"><button @click="saveQuota(u)">保存配额</button></td>
+          <td data-label="操作" class="mods">
+            <button class="mini" @click="showQuota(u)">查看额度</button>
+            <button @click="saveQuota(u)">保存配额</button>
+          </td>
         </tr>
       </tbody>
     </table>
@@ -455,11 +523,64 @@ onBeforeUnmount(() => {
         <div class="bar"><button @click="cfgOpen = false">关闭</button></div>
       </div>
     </div>
-    </section>
+
+    <div v-if="quotaOpen" class="modal">
+      <div class="dialog quota-dialog">
+        <h3>{{ quotaUser?.name || quotaUser?.account }} 的额度</h3>
+        <p class="hint">账号：{{ quotaUser?.account || "-" }}（用户 ID #{{ quotaUser?.id }}）</p>
+        <p v-if="quotaLoading" class="hint">正在读取额度…</p>
+        <p v-else-if="quotaError" class="err">{{ quotaError }}</p>
+        <template v-else-if="quotaData">
+          <div class="q-summary">
+            <div class="qbox"><span>通用额度可用</span><strong>{{ sumQuota("GENERAL") }} 门</strong></div>
+            <div class="qbox"><span>最近 {{ quotaData.launches?.windowHours || 24 }} 小时启动</span><strong>{{ quotaData.launches?.confirmedCount || 0 }} 次已确认<em v-if="quotaData.launches?.reservedCount"> · {{ quotaData.launches?.reservedCount }} 预占中</em></strong></div>
+            <div class="qbox"><span>窗口内剩余启动次数</span><strong>{{ quotaData.launches?.remaining < 0 ? "不限" : quotaData.launches?.remaining }}</strong></div>
+            <div class="qbox"><span>单次最多课程数</span><strong>{{ quotaData.limits?.maxCourses > 0 ? quotaData.limits.maxCourses + " 门" : "不限" }}</strong></div>
+          </div>
+          <table class="q-table">
+            <thead><tr><th>额度类型</th><th>适用范围</th><th>总额度</th><th>已消耗</th><th>预占中</th><th>可用</th></tr></thead>
+            <tbody>
+              <tr v-for="g in quotaData.grants" :key="g.id">
+                <td><span class="q-kind" :class="'qk-' + String(g.quotaType || '').toLowerCase()">{{ quotaTypeLabel(g.quotaType) }}</span></td>
+                <td>{{ quotaTargetLabel(g) }}</td>
+                <td>{{ g.totalQuota }} 门</td>
+                <td>{{ g.usedQuota }} 门</td>
+                <td>{{ g.reservedQuota }} 门</td>
+                <td><strong>{{ g.availableQuota }} 门</strong></td>
+              </tr>
+              <tr v-if="!quotaData.grants?.length"><td colspan="6" class="hint">该学生暂无课程额度（卡密系统关闭期间不校验课程额度；开启后需兑换卡密或由管理员发放）</td></tr>
+            </tbody>
+          </table>
+          <p class="hint">管理员代开学生任务同样会按上述额度规则扣除该学生的额度；任务进入正式启动确认后才扣除，确认前失败会释放预占。</p>
+        </template>
+        <div class="bar"><button @click="quotaOpen = false">关闭</button></div>
+      </div>
+    </div>
+  </section>
   </template>
 </template>
 
 <style scoped>
+.health-card { background: #141a24; border: 1px solid #222a37; border-radius: 14px; padding: 12px 14px; margin: 10px 0 16px; }
+.health-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.health-head h2 { margin: 0; font-size: 15px; }
+.health-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 8px 14px; margin: 10px 0 6px; }
+.health-grid div { display: flex; flex-direction: column; gap: 2px; font-size: 12px; color: #8fa3c0; background: rgba(255,255,255,.025); border: 1px solid #202b3b; border-radius: 8px; padding: 7px 10px; }
+.health-grid strong { color: #dfe9ff; font-size: 12.5px; font-weight: 600; }
+.health-grid .h-sub { display: block; color: #8fa3c0; font-weight: 400; font-size: 11px; margin-top: 2px; }
+.health-grid .h-ok { color: #6fe3a1; } .health-grid .h-bad { color: #ff9a9a; }
+.quota-dialog { width: min(780px, 94vw); max-height: 86vh; overflow: auto; }
+.q-summary { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px; margin: 10px 0 12px; }
+.qbox { background: #101824; border: 1px solid #223044; border-radius: 9px; padding: 8px 10px; display: flex; flex-direction: column; gap: 3px; font-size: 12px; color: #8fa3c0; }
+.qbox strong { color: #edf3ff; font-size: 14px; }
+.qbox em { font-style: normal; font-size: 11px; color: #ffd166; }
+.q-table { width: 100%; border-collapse: collapse; font-size: 12.5px; margin: 6px 0 8px; }
+.q-table th { text-align: left; color: #8fa3c0; font-weight: 500; padding: 7px 8px; border-bottom: 1px solid #223044; white-space: nowrap; }
+.q-table td { padding: 8px; border-bottom: 1px solid #1c2636; color: #d7e2f2; }
+.q-kind { display: inline-flex; padding: 2px 8px; border-radius: 99px; font-size: 11.5px; border: 1px solid transparent; white-space: nowrap; }
+.qk-general { color: #8fb4ff; background: rgba(106,168,255,.12); border-color: rgba(106,168,255,.3); }
+.qk-course { color: #6fe3a1; background: rgba(70,192,122,.12); border-color: rgba(70,192,122,.3); }
+.qk-section { color: #ffc78b; background: rgba(255,184,107,.11); border-color: rgba(255,184,107,.3); }
 .admin-tabs { display: flex; gap: 8px; margin-bottom: 14px; flex-wrap: wrap; }
 .wsbar { display: flex; align-items: center; gap: 8px; margin-bottom: 12px;
           padding: 8px 12px; border: 1px solid var(--line); border-radius: 10px;

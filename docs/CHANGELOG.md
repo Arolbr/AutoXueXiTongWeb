@@ -3,6 +3,33 @@
 版本号跟随 Python 核心：核心 `Kanade-2.11` 对应本服务这一批改动。
 每个版本按「功能 / 修复 / 安全」分组记录，一行一条。
 
+## 0.1.5（版本统一更新）
+
+- 管理员手动调整额度改为动态下拉：增加额度按类型动态展示（指定课程从所选学生课程列表下拉读取；板块额度从视频/文档/章节测验/作业下拉选择并自动带出名称，不再手填 targetId/targetLabel）；扣减额度从该学生现有额度授权下拉选择（显示类型、适用范围、可用数量）；退款/返还可选已消耗的额度授权，并从真实消费明细（adminUserQuota 新增 refundTasks）动态选择关联任务，不再要求管理员记忆或手填授权 ID/任务 ID；原因仍必填并记流水。
+- 卡密管理删除修复：历史批次/卡密列表的删除按钮此前对已兑换记录返回 400 导致“像没效果”；现未兑换卡密/无兑换批次物理删除，含已兑换记录的批次或已兑换卡密改为管理员端软删除隐藏（新增 `redeem_card_batch.admin_deleted` / `redeem_card.admin_deleted` 字段，保留数据库账目、额度来源、流水与用户兑换记录）；新增「一键删除全部批次」「一键删除全部卡密」按钮及 `DELETE /api/admin/redeem/batches`、`DELETE /api/admin/redeem/cards` 接口。
+- 健康监控改版：Admin 页不再每 15 秒 HTTP 轮询，改为首次 HTTP 拉取 + 管理端 WebSocket 实时推送 `health` 事件（默认每 3 秒，可通过 `superstar.health.push-interval-ms` / `SUPERSTAR_HEALTH_PUSH_INTERVAL_MS` 调整）；新增真实 Redis PING 状态/耗时、WebSocket 各通道（用户/管理/任务/登录）连接计数与在线用户数（user/task 通道按用户去重）；`WsMetrics` 只保存在线计数，不写数据库。
+- 按项目要求将 Web 版本统一升级为 `0.1.5`：`backend/pom.xml`、`frontend/package.json`、`frontend/package-lock.json`、`application.yml` 的 `app-version`、`/api/version` 运行时版本、打包启动模板中的 jar 名、README 版本引用全部同步为 `0.1.5`。
+- 本次仅版本号升级，功能与安全行为与下方 `0.1.1` 加固内容一致；数据库结构与既有配置兼容，无新增迁移，不需清空数据。
+- 升级包文件名变为 `superstar-web-0.1.5.jar`，Release tag 约定为 `v0.1.5`；旧版启动脚本若写死旧 jar 名需改用新版 `dist/SuperStarWeb` 或 `dist/release` 分卷中的启动脚本。
+
+## 0.1.1（可靠性与安全加固）
+
+### P0 修复
+- **WebSocket 重连**：`frontend/src/ws.ts` 统一用户/管理员/任务三条通道重连引擎；`onopen` 记录 `openedAt` 并重置重试计数；稳定连接 5s 才重置退避；指数退避 0.8s→15s；连续失败 5 次后暂停 60s 低频恢复；监听 `online` 事件恢复；4401/4403 及 ticket 401/403 不重连。
+- **stdin 并发写保护**：新增 `BridgeCommandWriter`，TaskService 的 start/start_ack/captcha/deny/check/progress 全部走 `writeCommand/sendCommand`，序列化/写正文/换行/flush 在同一 writer 锁内，不同任务进程各自锁；写入失败记录日志并影响任务失败状态。
+- **主密钥管理**：`SecretCipher` 支持外部 `SUPERSTAR_SECRET_KEY`；生产（prod profile / `SUPERSTAR_ENV=production` / `SUPERSTAR_REQUIRE_EXTERNAL_SECRET=true`）缺外部密钥直接启动失败，不再写入业务库 `sys_secret`；开发模式保留原兼容；支持 `SUPERSTAR_SECRET_KEY_PREVIOUS` 多旧密钥解密轮换；新增 `application-prod.yml` 强制独立 `DB_USER/DB_PASSWORD`。
+- **Token 摘要安全**：新增 `TokenHashService`，`app_user.token/admin_token` 只存 SHA-256 摘要，启动时把旧明文 Token 原地转摘要（旧会话仍有效）；新 Token 为 SecureRandom 32 字节；每次新登录轮换 Token，重放缓存不重复轮换；管理员 Token 仅允许 `/api/admin/**` 与 `/api/ws/ticket`，用户/管理员/task ticket scope 严格区分；移除前端控制台 Token 前缀输出。
+- **前端 XSS/安全头**：保留 localStorage 兼容现有登录流程；未使用 v-html/innerHTML/eval；长 Token 不进 URL；新增 CSP、X-Content-Type-Options、X-Frame-Options、Referrer-Policy 响应头。
+- **错误信息保护**：`server.error.include-message/stacktrace/exception` 默认关闭；新增 `GlobalExceptionHandler` 仅返回安全中文提示，5xx/未预期异常统一通用提示，详细堆栈只写服务端日志。
+- **默认凭据**：开发模式保留原默认；生产 profile 必须提供 `DB_USER/DB_PASSWORD`，文档要求 MySQL 仅监听本机/内网。
+
+### P1 改进
+- **GitHub Actions**：新增 `.github/workflows/ci.yml`（Java Maven test、Python unittest+语法检查、Vue npm ci+build、后端 release jar 测试后打包，含缓存）；`tools/selftest.py` 需要真实 config.ini/学习通 Cookie，CI 说明环境限制不伪造。
+- **发布与版本**：`build-release.ps1` 移除 `-DskipTests`；Web/后端/前端版本统一 `0.1.1`，模板启动脚本 jar 名同步；新增 `/api/version`。
+- **日志保留与分页**：事件接口支持 `limit`（默认最近 2000，最大 5000）与 `beforeSeq`；新增定时清理普通日志（DEBUG 5 天/INFO-WARN 30 天/ERROR-FATAL 180 天可配置），仅删过期 `type='log'`，不删最终报告与运行中/排队任务事件。
+- **健康监控**：新增 `/api/admin/health` 与 Admin「系统健康监控」卡片（15s 刷新）：JVM/磁盘/DB/任务/Python 与 Chrome 后代进程等真实数据；WebSocket 连接数与 Redis 状态暂未接入，显示未检测不伪造。
+- **迁移策略**：本版本不自动启用 Flyway（现有 schema/SchemaMigrator/Service 迁移并存，直接自动基线接管风险高），继续幂等启动迁移并新增 Token 摘要迁移；Flyway 统一迁移列为后续计划，绝不重建现有库。
+
 ## 卡密与用户额度系统（未发布）
 
 ### 功能

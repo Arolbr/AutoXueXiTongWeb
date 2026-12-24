@@ -5,6 +5,7 @@ import com.superstar.web.mapper.AppUserMapper;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import com.superstar.web.service.WsTicketService;
+import com.superstar.web.service.WsMetrics;
 import org.springframework.stereotype.Component;
 import org.springframework.web.socket.CloseStatus;
 import org.springframework.web.socket.TextMessage;
@@ -33,11 +34,13 @@ public class AdminSocket extends TextWebSocketHandler {
 
     private final AppUserMapper userMapper;
     private final WsTicketService tickets;
+    private final WsMetrics metrics;
     private final Set<WebSocketSession> sessions = ConcurrentHashMap.newKeySet();
 
-    public AdminSocket(AppUserMapper userMapper, WsTicketService tickets) {
+    public AdminSocket(AppUserMapper userMapper, WsTicketService tickets, WsMetrics metrics) {
         this.userMapper = userMapper;
         this.tickets = tickets;
+        this.metrics = metrics;
     }
 
     @Override
@@ -50,6 +53,7 @@ public class AdminSocket extends TextWebSocketHandler {
             return;
         }
         sessions.add(session);
+        metrics.opened("admin", session, null);
         send(session, "{\"type\":\"ready\"}");
         log.debug("管理端实时通道已连接，当前 {} 个", sessions.size());
     }
@@ -57,6 +61,14 @@ public class AdminSocket extends TextWebSocketHandler {
     @Override
     public void afterConnectionClosed(WebSocketSession session, CloseStatus status) {
         sessions.remove(session);
+        metrics.closed("admin", session);
+    }
+
+    public boolean hasClients() { return !sessions.isEmpty(); }
+
+    /** 发送一条完整 JSON 事件给所有已连接管理员（健康监控实时推送使用）。 */
+    public void broadcastRaw(String payload) {
+        for (WebSocketSession s : sessions) send(s, payload);
     }
 
     /** scope: users / queue / tasks / ips — 前端按需合并刷新。 */

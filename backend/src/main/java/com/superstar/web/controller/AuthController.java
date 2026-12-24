@@ -25,15 +25,18 @@ public class AuthController {
     private final LoginService loginService;
     private final AppUserMapper userMapper;
     private final com.superstar.web.service.CookieVault cookieVault;
+    private final com.superstar.web.service.TokenHashService tokenHashService;
     private final ObjectMapper json = new ObjectMapper();
 
     public AuthController(LoginService loginService, AppUserMapper userMapper,
                           com.superstar.web.service.SettingsService settingsService,
-                          com.superstar.web.service.CookieVault cookieVault) {
+                          com.superstar.web.service.CookieVault cookieVault,
+                          com.superstar.web.service.TokenHashService tokenHashService) {
         this.loginService = loginService;
         this.userMapper = userMapper;
         this.settingsService = settingsService;
         this.cookieVault = cookieVault;
+        this.tokenHashService = tokenHashService;
     }
 
     @PostMapping("/login")
@@ -153,6 +156,10 @@ public class AuthController {
                     return json.createObjectNode().put("ok", false).put("error", "该账号已被管理员封禁");
                 }
             }
+            // 登录结果重放：第一次 status 已生成 token 并写入缓存，重复查询直接返回同一个 token，避免再次轮换
+            if (res.hasNonNull("token") && !res.path("token").asText("").isBlank()) {
+                return res;
+            }
             String token = upsert(res, "admin".equals(mode), resolveDeviceKey(body.get("device")));
             ((ObjectNode) res).put("token", token);
             loginService.remember(id, res, method);   // 先记结果和登录方式，再关会话：前端重复查询不会 404
@@ -212,26 +219,15 @@ public class AuthController {
         u.setCxUid(res.path("uid").asText(""));
         JsonNode cookies = res.path("cookies");
         u.setCxCookies(cookieVault.seal(cookies.isObject() ? cookies.toString() : "{}"));
-        // ---- token 规则（最终版）----
-        // 1) 同设备 / 设备未知 / 首次带设备 → 一律复用已有 token（怎么刷新都不换）
-        // 2) 只有"换了一台设备"才生成新 token，让旧设备失效
+        // ---- Token 规则 ----
+        // 数据库只保存 SHA-256 摘要：每次新的登录/扫码/短信完成都生成新的 256 bit 随机 Token，
+        // 覆盖旧摘要使旧会话失效；登录结果重放由 status 的 token 缓存处理，不会重复轮换。
         String dev = (deviceKey == null ? "" : deviceKey.trim());
         boolean devKnown = !dev.isEmpty() && !"unknown".equals(dev);
-        String oldToken = adminMode ? u.getAdminToken() : u.getToken();
-        String storedDev = u.getDeviceId() == null ? "" : u.getDeviceId().trim();
-        boolean deviceChanged = devKnown && !storedDev.isEmpty() && !dev.equals(storedDev);
-
-        if (!deviceChanged && oldToken != null && !oldToken.isBlank()) {
-            if (devKnown && !dev.equals(storedDev)) {
-                u.setDeviceId(dev);
-                userMapper.updateById(u);
-            }
-            return oldToken;
-        }
-
-        String fresh = UUID.randomUUID().toString().replace("-", "");
-        u.setDeviceId(dev);
-        if (adminMode) u.setAdminToken(fresh); else u.setToken(fresh);
+        String fresh = com.superstar.web.service.TokenHashService.newToken();
+        if (devKnown) u.setDeviceId(dev);
+        String digest = com.superstar.web.service.TokenHashService.hash(fresh);
+        if (adminMode) u.setAdminToken(digest); else u.setToken(digest);
         u.setLastLoginAt(LocalDateTime.now());
         if (u.getId() == null) userMapper.insert(u); else userMapper.updateById(u);
         return fresh;

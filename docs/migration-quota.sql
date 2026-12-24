@@ -35,6 +35,8 @@ UPDATE redeem_card SET issued_at=created_at WHERE issued_at IS NULL;
 CALL sx_add_col('task', 'user_deleted', 'ALTER TABLE task ADD COLUMN user_deleted TINYINT NOT NULL DEFAULT 0 COMMENT ''用户端已删除''');
 CALL sx_add_col('task', 'admin_deleted', 'ALTER TABLE task ADD COLUMN admin_deleted TINYINT NOT NULL DEFAULT 0 COMMENT ''管理员端已删除''');
 CALL sx_add_col('redeem_card', 'user_hidden', 'ALTER TABLE redeem_card ADD COLUMN user_hidden TINYINT NOT NULL DEFAULT 0 COMMENT ''用户隐藏自己的兑换记录''');
+CALL sx_add_col('redeem_card_batch', 'admin_deleted', 'ALTER TABLE redeem_card_batch ADD COLUMN admin_deleted TINYINT NOT NULL DEFAULT 0 COMMENT ''管理员软删除隐藏''');
+CALL sx_add_col('redeem_card', 'admin_deleted', 'ALTER TABLE redeem_card ADD COLUMN admin_deleted TINYINT NOT NULL DEFAULT 0 COMMENT ''管理员软删除隐藏''');
 CALL sx_add_col('user_quota_grant', 'deleted', 'ALTER TABLE user_quota_grant ADD COLUMN deleted TINYINT NOT NULL DEFAULT 0 COMMENT ''管理员软删除未使用授权''');
 CALL sx_add_col('user_quota_ledger', 'user_hidden', 'ALTER TABLE user_quota_ledger ADD COLUMN user_hidden TINYINT NOT NULL DEFAULT 0 COMMENT ''用户隐藏自己的流水''');
 CALL sx_add_col('user_quota_ledger', 'admin_hidden', 'ALTER TABLE user_quota_ledger ADD COLUMN admin_hidden TINYINT NOT NULL DEFAULT 0 COMMENT ''管理员隐藏流水''');
@@ -72,6 +74,7 @@ CREATE TABLE IF NOT EXISTS redeem_card_batch (
   bound_account VARCHAR(64) NOT NULL DEFAULT '',
   bound_all_users TINYINT NOT NULL DEFAULT 0,
   issued_at DATETIME NULL,
+  admin_deleted TINYINT NOT NULL DEFAULT 0,
   created_by BIGINT NULL,
   created_at DATETIME NOT NULL,
   KEY idx_batch_created(created_at)
@@ -94,6 +97,7 @@ CREATE TABLE IF NOT EXISTS redeem_card (
   bound_all_users TINYINT NOT NULL DEFAULT 0,
   issued_at DATETIME NULL,
   user_hidden TINYINT NOT NULL DEFAULT 0,
+  admin_deleted TINYINT NOT NULL DEFAULT 0,
   redeemed_at DATETIME NULL,
   redeemed_by BIGINT NULL,
   disabled_at DATETIME NULL,

@@ -103,7 +103,7 @@ Write-Step '2/6 构建后端 (mvn package)'
 if (-not $SkipBackend) {
     $mvn = Get-Command mvn -ErrorAction SilentlyContinue
     if (-not $mvn) { throw '找不到 mvn，请先安装 Maven 3.9+ 并加入 PATH' }
-    Invoke-Native 'mvn' (Join-Path $Root 'backend') @('-B', '-DskipTests', 'package')
+    Invoke-Native 'mvn' (Join-Path $Root 'backend') @('-B', 'package')
 }
 $targetDir = Join-Path $Root 'backend\target'
 $jarFile = Get-ChildItem -LiteralPath $targetDir -Filter '*.jar' -File -ErrorAction SilentlyContinue |

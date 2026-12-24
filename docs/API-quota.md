@@ -36,7 +36,7 @@
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| GET | `/api/admin/quota/users/{id}` | `limits`、`launches`、`grants`、`ledger`（最近 200 条）、`recentLaunches` |
+| GET | `/api/admin/quota/users/{id}` | `limits`、`launches`、`grants`、`ledger`（最近 200 条）、`recentLaunches`、`refundTasks`（该用户有额度消费明细的 taskId/grantId 去重列表，供退款关联任务下拉选择） |
 | PUT | `/api/admin/quota/users/{id}/limits` | body `{windowHours,maxLaunches,maxCourses}`；`maxLaunches/maxCourses=0` 表示不限制；修改立即生效，历史确认启动记录保留并按新窗口重新统计 |
 | POST | `/api/admin/quota/users/{id}/grant` | body `{quotaType,targetId?,targetLabel?,amount,reason}`；增加一份新授权，写 `ADMIN_GRANT` 流水与审计 |
 | POST | `/api/admin/quota/users/{id}/deduct` | body `{grantId? 或 quotaType+targetId, amount, reason}`；只能扣可用额度（不动物业已消耗/预占），写 `ADMIN_DEDUCT` 流水 |
@@ -49,8 +49,10 @@
 |---|---|---|
 | DELETE | `/api/quota/redemptions/{cardId}` | 用户从自己的「卡密兑换列表」隐藏该记录（只改 `user_hidden=1`，卡密/授权/流水/管理员端仍保留） |
 | DELETE | `/api/quota/ledger/{ledgerId}` | 用户从自己的流水列表隐藏（`user_hidden=1`，管理员端与数据库审计仍保留） |
-| DELETE | `/api/admin/redeem/batches/{id}` | 管理员删除批次：仅当该批次没有任何已兑换卡密时可物理删除（连同未兑换/已禁用卡密）；有兑换记录返回 400 保留账目 |
-| DELETE | `/api/admin/redeem/cards/{id}` | 管理员删除卡密：未兑换/已禁用可删除；已兑换（REDEEMED）不可删除 |
+| DELETE | `/api/admin/redeem/batches/{id}` | 管理员删除批次：无任何已兑换卡密时物理删除（连同未兑换/已禁用卡密）；含已兑换记录时改为管理员端软删除隐藏（`admin_deleted=1`、批次 VOIDED、未兑换卡密禁用），已兑换账目/额度/流水/用户记录保留 |
+| DELETE | `/api/admin/redeem/cards/{id}` | 管理员删除卡密：未兑换/已禁用物理删除；已兑换（REDEEMED）从管理员列表软删除隐藏（`admin_deleted=1`），数据库账目/额度来源/用户兑换记录保留 |
+| DELETE | `/api/admin/redeem/batches` | 一键删除全部历史批次：无兑换记录的物理删除，含已兑换记录的软删除隐藏；返回 `deletedBatches` |
+| DELETE | `/api/admin/redeem/cards?batchId=&status=&code=` | 一键删除卡密列表（可按当前筛选条件）：未兑换/已禁用物理删除，已兑换软删除隐藏；返回 `deletedCards` |
 | DELETE | `/api/admin/quota/grants/{id}` | 管理员删除未使用额度授权（`used=0 && reserved=0` 才可，软删除 `deleted=1`，流水仍保留）；已消耗/预占返回 400 |
 | DELETE | `/api/admin/quota/ledger/{id}` | 管理员从管理端流水列表隐藏（`admin_hidden=1`，数据库审计与用户端仍保留） |
 | DELETE | `/api/admin/quota/launches/{id}` | 管理员删除已释放（RELEASED）的预占记录；RESERVED/CONFIRMED 用于统计与审计，返回 400 |
