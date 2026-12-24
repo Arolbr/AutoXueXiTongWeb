@@ -88,6 +88,8 @@ function fmtTime(ts?: number): string {
 }
 
 const channelLogs = computed(() => logs.value.filter((l) => l.channel === activeChannel.value));
+// 只要任务日志里出现 ERROR 或 FATAL（含 CRITICAL 归一为 FATAL），就在用户端日志面板给出醒目提示
+const hasSevereLog = computed(() => logs.value.some((l) => l.level === "ERROR" || l.level === "FATAL"));
 const channelCounts = computed<Record<LogChannel, number>>(() => {
   const m: Record<LogChannel, number> = { system: 0, video: 0, doc: 0, quiz: 0, hw: 0 };
   for (const l of logs.value) m[l.channel] += 1;
@@ -392,6 +394,13 @@ watch(activeChannel, () => {
         </button>
       </div>
 
+      <div class="log-alert-slot" aria-live="polite">
+        <div v-if="!admin && hasSevereLog" class="log-alert" role="alert">
+          <span class="log-alert-icon">!</span>
+          <span><strong>疑似存在无法自行处理的错误，请联系管理员或开发者处理。</strong> 同时请将日志一同提交给管理员或开发者。</span>
+        </div>
+      </div>
+
       <div class="log-wrap">
         <div ref="logBox" class="log-scroll mono" @scroll="onLogScroll">
           <div v-if="!channelLogs.length" class="log-empty">
@@ -507,6 +516,15 @@ watch(activeChannel, () => {
 .channel-tab.ch-quiz.active { color: #bfa6ff; border-color: rgba(169,139,255,.38); background: rgba(169,139,255,.12); }
 .channel-tab.ch-hw.active { color: #ffc78b; border-color: rgba(255,184,107,.38); background: rgba(255,184,107,.12); }
 
+/* 错误提示条：始终保留固定高度槽位，避免出现 ERROR/FATAL 时日志面板高度跳动 */
+.log-alert-slot { height: 42px; margin-bottom: 8px; }
+.log-alert { height: 100%; box-sizing: border-box; display: flex; align-items: center; gap: 9px; padding: 0 12px; border-radius: 10px;
+  border: 1px solid rgba(255, 92, 108, .4); background: linear-gradient(90deg, rgba(255, 92, 108, .15), rgba(255, 92, 108, .06));
+  color: #ffd7da; font-size: 12.5px; line-height: 1.45; overflow: hidden; }
+.log-alert strong { color: #ff9aa5; font-weight: 650; }
+.log-alert-icon { flex: 0 0 auto; width: 18px; height: 18px; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center;
+  background: rgba(255, 92, 108, .25); border: 1px solid rgba(255, 92, 108, .55); color: #ff9aa5; font-weight: 700; font-size: 12px; }
+
 .log-wrap { position: relative; }
 .log-scroll {
   background: #080c12; border: 1px solid #1b2637; border-radius: 11px;
@@ -581,6 +599,9 @@ watch(activeChannel, () => {
   .channel-tabs { margin-bottom: 8px; }
   .channel-tab { padding: 0 10px; height: 32px; font-size: 11.5px; }
   .log-scroll { height: 300px; min-height: 300px; max-height: 300px; }
+  .log-alert-slot { height: 58px; }
+  .log-alert { font-size: 11.5px; padding: 5px 10px; align-items: flex-start; }
+  .log-alert-icon { margin-top: 1px; }
   .log-row { grid-template-columns: 52px minmax(0, 1fr); gap: 4px 8px; padding: 7px 9px 7px 8px; margin: 1px 4px; }
   .log-row .log-time { grid-column: 2; grid-row: 1; font-size: 10.5px; }
   .log-row .log-msg { grid-column: 1 / -1; font-size: 12px; }
