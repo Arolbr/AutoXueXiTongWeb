@@ -92,7 +92,7 @@ onMounted(load);
         <p v-if="msg" class="ok">{{ msg }}</p>
         <p v-if="error" class="err">{{ error }}</p>
       </div>
-      <p v-else class="hint">卡密系统当前未启用，暂不能兑换卡密。已发放到你账户的额度仍会按规则正常使用。</p>
+      <p v-else class="hint">卡密系统当前未启用，暂不能兑换卡密；关闭期间所有用户启动任务暂停额度校验与扣除，你已有的额度会保留，管理员重新开启后继续生效。</p>
     </div>
 
     <h3>我的额度明细</h3>
@@ -102,7 +102,7 @@ onMounted(load);
         <tr v-for="g in pagedGrants" :key="g.id">
           <td><span class="kind-badge" :class="'kind-' + String(g.quotaType || '').toLowerCase()">{{ typeLabel(g.quotaType) }}</span></td><td>{{ targetLabel(g) }}</td><td>{{ g.totalQuota }} 门</td><td>{{ g.usedQuota }} 门</td><td>{{ g.reservedQuota }} 门</td><td><strong>{{ g.availableQuota }} 门</strong></td><td class="mono">{{ g.createdAt }}</td>
         </tr>
-        <tr v-if="!data.grants?.length"><td colspan="7" class="hint">暂无课程额度。{{ data.enabled ? "兑换卡密后即可获得额度。" : "老用户兼容模式下，卡密系统关闭且没有额度时仍按原有方式创建任务。" }}</td></tr>
+        <tr v-if="!data.grants?.length"><td colspan="7" class="hint">暂无课程额度。{{ data.enabled ? "兑换卡密后即可获得额度。" : "卡密系统关闭期间不校验课程额度，可直接按原有方式创建任务。" }}</td></tr>
       </tbody>
     </table>
     <PagerBar v-model:page="grantPage" :page-count="grantPages" :total="grantsList.length" />

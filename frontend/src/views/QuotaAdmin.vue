@@ -113,7 +113,7 @@ function pickSection(v: string) {
 
 async function loadSwitch() { try { enabled.value = (await api.adminRedeemConfig()).enabled; } catch (e: any) { error.value = e.message; } }
 async function toggleSwitch() {
-  if (!confirm(enabled.value ? "关闭后：不能签发/兑换新卡密；已发放额度仍可正常消费。确定关闭？" : "启用后：所有用户启动任务都将校验额度（未持有额度需先兑换/由管理员发放）。确定启用？")) return;
+  if (!confirm(enabled.value ? "关闭后：不能签发/兑换新卡密；所有用户启动任务暂停校验和扣除课程额度（已发放额度保留，重新开启后继续生效）。确定关闭？" : "启用后：所有用户启动任务都将校验额度（未持有额度需先兑换/由管理员发放）。确定启用？")) return;
   switchBusy.value = true;
   try { await api.adminRedeemConfigSet(!enabled.value); enabled.value = !enabled.value; msg.value = enabled.value ? "卡密系统已启用" : "卡密系统已关闭"; }
   catch (e: any) { error.value = e.message; } finally { switchBusy.value = false; }
@@ -259,7 +259,7 @@ onMounted(async () => { await loadSwitch(); await loadBatches(); await loadCards
     <div class="card switch-card">
       <div>
         <h3>卡密系统启用状态</h3>
-        <p class="hint">默认关闭。关闭时：用户看不到兑换入口、后端拒绝兑换、管理员不能创建批次；历史批次与卡密仍可查询，用户已获得的额度仍可正常用于启动任务。</p>
+        <p class="hint">默认关闭。关闭时：用户看不到兑换入口、后端拒绝兑换、管理员不能创建批次；所有用户启动任务暂停校验和扣除课程额度（已发放额度保留，重新开启后继续生效）；历史批次与卡密仍可查询。</p>
       </div>
       <div class="switch-side">
         <span class="pill" :class="enabled ? 'on' : 'off'">{{ enabled ? "已启用" : "已关闭" }}</span>

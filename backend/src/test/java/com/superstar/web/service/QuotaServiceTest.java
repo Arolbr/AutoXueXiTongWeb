@@ -137,10 +137,19 @@ class QuotaServiceTest {
         // 历史批次/卡密仍可查
         assertFalse(quota.listBatches().isEmpty());
         assertEquals(2, quota.listCards(null, null, null).size());
-        // 已发放额度仍可用于任务
+        // 关闭开关后：额度校验/扣除全部暂停（即使该用户已有已发放额度），余额保留不动
+        assertEquals(false, quota.me(2).get("quotaEnforced"));
         reserve(2, "courseA", "video");
         assertTrue(quota.confirmTaskStarted(pendingTask.getId(), pendingTask.getExecutionId()));
-        assertEquals(1, i(grantRow(jdbc.queryForObject("SELECT id FROM user_quota_grant WHERE user_id=2 AND quota_type='GENERAL'", Long.class)).get("used_quota")));
+        long gidOff = jdbc.queryForObject("SELECT id FROM user_quota_grant WHERE user_id=2 AND quota_type='GENERAL'", Long.class);
+        assertEquals(0, i(grantRow(gidOff).get("used_quota")), "关闭开关时不应扣除已有额度");
+        assertEquals(0, i(grantRow(gidOff).get("reserved_quota")));
+        assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM task_quota_detail WHERE task_id=?", Integer.class, pendingTask.getId()));
+        // 重新开启后，之前保留的额度继续按规则校验与扣除
+        quota.setSwitch(1, true);
+        reserve(2, "courseA", "video");
+        assertTrue(quota.confirmTaskStarted(pendingTask.getId(), pendingTask.getExecutionId()));
+        assertEquals(1, i(grantRow(gidOff).get("used_quota")), "重新开启后额度恢复生效");
         // 审计日志记录了开关前后状态
         assertTrue(jdbc.queryForObject("SELECT COUNT(*) FROM quota_audit_log WHERE action='SWITCH'", Integer.class) >= 2);
     }

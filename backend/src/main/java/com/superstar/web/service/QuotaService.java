@@ -643,7 +643,8 @@ public class QuotaService {
         int[] lim = limitsOf(userId);
         out.put("limits", Map.of("windowHours", lim[0], "maxLaunches", lim[1], "maxCourses", lim[2]));
         out.put("launches", launchStats(userId, lim[0], lim[1]));
-        out.put("quotaEnforced", isCardSystemEnabled() || !((List<?>) out.get("grants")).isEmpty());
+        // 卡密系统开关是额度校验的总开关：关闭时所有用户都暂停校验/扣除课程额度（已有额度保留），重新开启后恢复
+        out.put("quotaEnforced", isCardSystemEnabled());
         out.put("redemptions", jdbc.query("SELECT c.id,c.card_type,c.quota_amount,c.target_id,c.target_label,c.code_mask,c.redeemed_at,c.issued_at "
                         + "FROM redeem_card c WHERE c.redeemed_by=? AND c.user_hidden=0 ORDER BY c.redeemed_at DESC LIMIT 50",
                 (rs, i) -> {
@@ -884,7 +885,8 @@ public class QuotaService {
                 throw new ResponseStatusException(HttpStatus.TOO_MANY_REQUESTS,
                         "最近 " + window + " 小时内任务启动次数已达上限（" + (confirmed + reserved) + "/" + maxLaunches + "）");
             }
-            boolean enforce = isCardSystemEnabled() || jdbc.queryForObject("SELECT COUNT(*) FROM user_quota_grant WHERE user_id=? AND deleted=0", Integer.class, userId) > 0;
+            // 只由管理员卡密系统开关决定是否校验/预占课程额度；关闭时老用户与已有额度用户都不再校验，已发放额度保留不动
+            boolean enforce = isCardSystemEnabled();
             if (enforce) {
                 List<Map<String, Object>> grows = jdbc.queryForList("SELECT * FROM user_quota_grant WHERE user_id=? AND deleted=0 ORDER BY id FOR UPDATE", userId);
                 List<QuotaPlanner.Grant> grants = new ArrayList<>();
