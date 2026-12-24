@@ -204,6 +204,9 @@ public class AdminController {
         for (String f : List.of("do_video", "do_document", "do_quiz", "do_homework")) {
             if (body.has(f)) cfg.set(f, body.get(f));
         }
+        if (body.has("do_document")) {
+            cfg.set("do_audio", body.get("do_document"));
+        }
 
         String bans = target.getBanFlags() == null ? "" : target.getBanFlags();
         for (String mod : List.of("video", "document", "quiz", "homework")) {
@@ -314,7 +317,7 @@ public class AdminController {
         }
         List<Map<String, Object>> out = new ArrayList<>();
         for (TaskEntity t : taskMapper.selectList(
-                new QueryWrapper<TaskEntity>().orderByDesc("id").last("limit 500"))) {
+                new QueryWrapper<TaskEntity>().eq("admin_deleted", 0).orderByDesc("id").last("limit 500"))) {
             Map<String, Object> m = new LinkedHashMap<>();
             m.put("id", t.getId());
             m.put("userId", t.getUserId());
@@ -339,13 +342,13 @@ public class AdminController {
     @DeleteMapping("/tasks/{id}")
     public Map<String, Object> deleteTask(@PathVariable Long id, HttpServletRequest req) {
         admin(req);
-        return Map.of("ok", taskService.deleteTask(id));
+        return Map.of("ok", taskService.deleteTaskByAdmin(id));
     }
 
     @DeleteMapping("/tasks")
     public Map<String, Object> deleteIdle(HttpServletRequest req) {
         admin(req);
-        return Map.of("ok", true, "deleted", taskService.deleteIdleTasks(null));
+        return Map.of("ok", true, "deleted", taskService.deleteIdleTasksByAdmin());
     }
 
     @PostMapping("/tasks/{id}/stop")

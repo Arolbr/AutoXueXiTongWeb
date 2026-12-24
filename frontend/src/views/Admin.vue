@@ -4,6 +4,7 @@ import { api } from "../api";
 import { statusClass, statusText } from "../status";
 import TaskDetail from "./TaskDetail.vue";
 import ProxyPanel from "../components/ProxyPanel.vue";
+import QuotaAdmin from "./QuotaAdmin.vue";
 import { connectAdmin, type WsState } from "../ws";
 
 const users = ref<any[]>([]);
@@ -16,6 +17,7 @@ const cfgOpen = ref(false);
 const cfgUser = ref<any>(null);
 const cfgJson = ref("");
 const page = ref(1);
+const adminTab = ref<"main" | "quota">("main");
 
 // ---- 用户列表：搜索 + 分页 ----
 const userKeyword = ref("");
@@ -249,13 +251,13 @@ async function stopTask(t: any) {
 }
 
 async function removeTask(t: any) {
-  if (!confirm(`删除任务 #${t.id} 的记录？`)) return;
+  if (!confirm(`从管理员端删除任务 #${t.id} 的记录？（如果用户端还没删除，用户端仍可见；双方都删除后才彻底清除）`)) return;
   try { await api.adminDeleteTask(t.id); ok.value = `已删除 #${t.id}`; await refresh(); }
   catch (e: any) { error.value = e.message; }
 }
 
 async function removeIdle() {
-  if (!confirm("删除所有【未在运行】的任务记录？")) return;
+  if (!confirm("从管理员端删除所有已结束任务记录？（用户端仍保留，直到用户也删除后才彻底清除）")) return;
   try {
     const r = await api.adminDeleteIdle();
     ok.value = `已清理 ${r.deleted} 条记录`;
@@ -310,7 +312,15 @@ onBeforeUnmount(() => {
     <TaskDetail :task-id="detailId" admin @back="detailId = null" />
   </section>
 
-  <section v-else>
+  <template v-else>
+    <div class="admin-tabs">
+      <button :class="{ primary: adminTab === 'main' }" @click="adminTab = 'main'">运行管理</button>
+      <button :class="{ primary: adminTab === 'quota' }" @click="adminTab = 'quota'">卡密与额度管理</button>
+    </div>
+    <section v-if="adminTab === 'quota'">
+      <QuotaAdmin />
+    </section>
+    <section v-else>
     <div class="wsbar">
       <span class="dot" :class="wsState"></span>
       <span class="wstext">
@@ -407,7 +417,7 @@ onBeforeUnmount(() => {
 
     <h2>全部任务</h2>
     <div class="row-form">
-      <button class="danger" @click="removeIdle">删除所有未运行的任务记录</button>
+      <button class="danger" @click="removeIdle">删除管理员端所有已结束任务记录</button>
       <button @click="refresh">刷新</button>
     </div>
     <table class="cards">
@@ -445,10 +455,12 @@ onBeforeUnmount(() => {
         <div class="bar"><button @click="cfgOpen = false">关闭</button></div>
       </div>
     </div>
-  </section>
+    </section>
+  </template>
 </template>
 
 <style scoped>
+.admin-tabs { display: flex; gap: 8px; margin-bottom: 14px; flex-wrap: wrap; }
 .wsbar { display: flex; align-items: center; gap: 8px; margin-bottom: 12px;
           padding: 8px 12px; border: 1px solid var(--line); border-radius: 10px;
           background: #11161f; font-size: 13px; }

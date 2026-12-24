@@ -10,8 +10,9 @@ import Wizard from "./views/Wizard.vue";
 import QuoteBar from "./components/QuoteBar.vue";
 import SiteFooter from "./components/SiteFooter.vue";
 import Advanced from "./views/Advanced.vue";
+import QuotaUser from "./views/QuotaUser.vue";
 
-type Tab = "wizard" | "tasks" | "advanced";
+type Tab = "wizard" | "tasks" | "advanced" | "redeem";
 
 const BUILD_TAG = "1206-164604";
 console.info("[build]", BUILD_TAG, "登录态不会再被任何请求失败清掉");
@@ -317,6 +318,7 @@ onBeforeUnmount(() => {
         <button :class="{ primary: tab === 'wizard' }" @click="tab = 'wizard'; detailId = null">开始刷课</button>
         <button :class="{ primary: tab === 'tasks' }" @click="tab = 'tasks'; diag('click-tasks')">我的任务</button>
         <button :class="{ primary: tab === 'advanced' }" @click="tab = 'advanced'">高级</button>
+        <button :class="{ primary: tab === 'redeem' }" @click="tab = 'redeem'; detailId = null">卡密兑换</button>
       </nav>
       <div class="me">
         <span>{{ who }}</span>
@@ -335,6 +337,7 @@ onBeforeUnmount(() => {
         <TaskList v-else @open="(id: number) => (detailId = id)" />
       </template>
       <Advanced v-else-if="tab === 'advanced'" />
+      <QuotaUser v-else-if="tab === 'redeem'" />
       <Advanced v-else />
     </main>
   </template>

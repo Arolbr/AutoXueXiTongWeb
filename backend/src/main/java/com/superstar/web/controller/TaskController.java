@@ -43,6 +43,11 @@ public class TaskController {
                                 "do_audio", "parallel", "playback_rate")) {
             if (body.has(f)) cfg.set(f, body.get(f));
         }
+        // 前端「文档 / 音频」是同一个开关：提交 do_document=false 时必须同步关闭历史配置里可能残留的 do_audio，
+        // 否则额度计算会把文档额度也算进来（视频板块卡会被误判为“还需要文档额度”）。
+        if (body.has("do_document") && !body.has("do_audio")) {
+            cfg.set("do_audio", body.get("do_document"));
+        }
 
         // 板块级封禁：被禁的板块直接拒
         String bans = u.getBanFlags() == null ? "" : u.getBanFlags();
@@ -118,13 +123,14 @@ public class TaskController {
     @DeleteMapping("/{id}")
     public Map<String, Object> delete(@PathVariable Long id, HttpServletRequest req) {
         requireOwner(id, (AppUser) req.getAttribute("appUser"));
-        return Map.of("ok", service.deleteTask(id));
+        AppUser u = (AppUser) req.getAttribute("appUser");
+        return Map.of("ok", service.deleteTaskByUser(id, u.getId()));
     }
 
     @DeleteMapping
     public Map<String, Object> deleteIdle(HttpServletRequest req) {
         AppUser u = (AppUser) req.getAttribute("appUser");
-        return Map.of("ok", true, "deleted", service.deleteIdleTasks(u.getId()));
+        return Map.of("ok", true, "deleted", service.deleteIdleTasksByUser(u.getId()));
     }
 
     @PostMapping("/{id}/stop")

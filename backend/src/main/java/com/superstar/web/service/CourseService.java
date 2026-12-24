@@ -14,6 +14,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -102,7 +103,7 @@ public class CourseService {
                                     org.springframework.http.HttpStatus.BAD_GATEWAY,
                                     "读取课程失败：" + node.path("error").asText());
                         }
-                        return out;
+                        return dedupeByCourse(out);
                     }
                 }
             }
@@ -110,5 +111,42 @@ public class CourseService {
             p.destroyForcibly();
         }
         return List.of();
+    }
+
+    /**
+     * 按课程 ID（key 冒号前的 courseId）合并同课多班级，只保留 clazzId 较大的较新班级。
+     * 不同 courseId 即使同名也不合并（避免把“高等数学”和“高等数学2”误当同一门）；
+     * 没有 “courseId:clazzId” 结构的旧格式 key 原样保留。
+     */
+    static List<Map<String, String>> dedupeByCourse(List<Map<String, String>> items) {
+        Map<String, Map<String, String>> uniq = new LinkedHashMap<>();
+        if (items == null) return new ArrayList<>();
+        for (Map<String, String> it : items) {
+            if (it == null) continue;
+            String key = it.getOrDefault("key", "");
+            int idx = key.indexOf(':');
+            if (idx <= 0) {
+                uniq.putIfAbsent("\u0000" + key, it);
+                continue;
+            }
+            String courseId = key.substring(0, idx);
+            String clazz = key.substring(idx + 1);
+            Map<String, String> cur = uniq.get(courseId);
+            if (cur == null) {
+                uniq.put(courseId, it);
+                continue;
+            }
+            String curKey = cur.getOrDefault("key", "");
+            int ci = curKey.indexOf(':');
+            String curClazz = ci >= 0 ? curKey.substring(ci + 1) : "";
+            boolean newer;
+            try {
+                newer = Long.parseLong(clazz) > Long.parseLong(curClazz);
+            } catch (Exception e) {
+                newer = clazz.compareTo(curClazz) > 0;
+            }
+            if (newer) uniq.put(courseId, it);
+        }
+        return new ArrayList<>(uniq.values());
     }
 }

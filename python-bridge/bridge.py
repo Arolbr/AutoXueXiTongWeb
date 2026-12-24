@@ -45,6 +45,10 @@ _OUT = sys.stdout
 _LOCK = threading.Lock()
 _CAPTCHA_Q: "queue.Queue[str]" = queue.Queue()
 _WORKER: threading.Thread | None = None
+_ACK_LOCK = threading.Lock()
+_ACK_EVENT = threading.Event()
+_ACK_EXECUTION = ""
+_ACK_OK = False
 
 
 def emit(**event) -> None:
@@ -281,7 +285,20 @@ def do_courses(cookie_file: str = "") -> None:
                 pass
         session = ChaoxingSession(cfg)
         api = ChaoxingAPI(session, cfg)
-        items = [{"key": c.key, "title": c.title} for c in api.list_courses()]
+        # 双保险：即使运行到旧版/被改写的 core，也按 courseId 合并同课多班级（保留 clazzId 较大者）
+        uniq = {}
+        for c in api.list_courses():
+            cur = uniq.get(c.course_id)
+            if cur is None:
+                uniq[c.course_id] = c
+                continue
+            try:
+                newer = int(c.clazz_id) > int(cur.clazz_id)
+            except Exception:  # noqa: BLE001
+                newer = c.clazz_id > cur.clazz_id
+            if newer:
+                uniq[c.course_id] = c
+        items = [{"key": c.key, "title": c.title} for c in uniq.values()]
         emit(type="courses", items=items)
     except BaseException as exc:  # noqa: BLE001
         emit(type="courses", items=[], error=str(exc)[:300])
@@ -500,7 +517,7 @@ def do_qr_login() -> None:
 
 
 # ---------------------------------------------------------------- 跑一轮 ----
-def run_once(config_text: str) -> None:
+def run_once(config_text: str, task_id: str = "", execution_id: str = "") -> None:
     tmp = Path(tempfile.mkdtemp(prefix="superstar-"))
     ini = tmp / "config.ini"
     ini.write_text(config_text, encoding="utf-8")
@@ -538,6 +555,24 @@ def run_once(config_text: str) -> None:
     set_prompt_hook(_captcha_hook)
 
     emit(type="log", level="INFO", code="", msg=f"启动 {version_label()}")
+    # 与 Java 的额度预占确认握手：真正开始执行前先发 TASK_STARTED，必须收到后端 ACK ok=true 才进入 Runner。
+    # 没有 executionId 的旧式调用（手工调试 / 旧协议）保持兼容直接运行。
+    if execution_id:
+        emit(type="task_started", taskId=task_id, executionId=execution_id, protocolVersion=2)
+        try:
+            ack_timeout = float(os.environ.get("SUPERSTAR_START_ACK_TIMEOUT", "30") or 30)
+        except Exception:  # noqa: BLE001
+            ack_timeout = 30.0
+        if not _ACK_EVENT.wait(timeout=max(1.0, ack_timeout)):
+            emit(type="task", status="failed", code="E_START_ACK_TIMEOUT",
+                 error="未收到后端启动确认（额度预占未确认），任务未开始执行")
+            return
+        with _ACK_LOCK:
+            ack_ok = _ACK_OK and _ACK_EXECUTION == execution_id
+        if not ack_ok:
+            emit(type="task", status="failed", code="E_START_DENIED",
+                 error="后端未确认任务启动（额度不足、预占失效或任务已取消）")
+            return
     stop = threading.Event()
     # 哪些板块这次真的启用了：前端据此把没勾的显示成"未启用"，而不是"等待中"
     enabled = {
@@ -608,9 +643,21 @@ def main() -> int:
             if _WORKER is not None and _WORKER.is_alive():
                 emit(type="log", level="WARN", code="", msg="已有任务在跑，忽略 start")
                 continue
+            global _ACK_EXECUTION, _ACK_OK
+            with _ACK_LOCK:
+                _ACK_EXECUTION = str(cmd.get("executionId") or "")
+                _ACK_OK = False
+                _ACK_EVENT.clear()
             _WORKER = threading.Thread(target=run_once,
-                                       args=(str(cmd.get("config") or ""),), daemon=True)
+                                       args=(str(cmd.get("config") or ""),
+                                             str(cmd.get("taskId") or ""),
+                                             str(cmd.get("executionId") or "")), daemon=True)
             _WORKER.start()
+        elif action == "start_ack":
+            with _ACK_LOCK:
+                if str(cmd.get("executionId") or "") == _ACK_EXECUTION:
+                    _ACK_OK = bool(cmd.get("ok"))
+                    _ACK_EVENT.set()
         elif action == "check":
             threading.Thread(target=do_check, args=(str(cmd.get("config") or ""),),
                              daemon=True).start()

@@ -162,7 +162,24 @@ class ChaoxingAPI:
             except Exception as exc:  # noqa: BLE001
                 log.debug("首页兜底解析失败: %s", exc)
 
-        courses = list(found.values())
+        # 学习通同一门课可能同时返回多个教学班（相同 courseId、不同 clazzId，常见于重修/多学期班级）。
+        # 它们在界面里表现为一模一样的两门课；这里按 courseId 合并，只保留 clazzId 较新的那个班级。
+        by_course: dict[str, Course] = {}
+        for c in found.values():
+            cur = by_course.get(c.course_id)
+            if cur is None:
+                by_course[c.course_id] = c
+                continue
+            try:
+                newer = int(c.clazz_id) > int(cur.clazz_id)
+            except Exception:  # noqa: BLE001
+                newer = c.clazz_id > cur.clazz_id
+            if newer:
+                log.info("同一课程存在多个班级，已去重保留较新班级: %s -> %s（忽略 %s）", c.title, c.key, cur.key)
+                by_course[c.course_id] = c
+        courses = list(by_course.values())
+        if len(courses) != len(found):
+            log.info("课程列表按 courseId 去重：%d -> %d 门", len(found), len(courses))
         log.info("发现课程 %d 门", len(courses))
         for c in courses:
             log.debug("  %s", c)

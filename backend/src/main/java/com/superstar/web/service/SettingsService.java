@@ -37,6 +37,7 @@ public class SettingsService {
         seed("auto_retry_delay", "20", "重试等待秒数", "number");
         seed("max_retry", "2", "失败任务最多重试次数", "number");
         seed("captcha_max_try", "5", "验证码最多尝试次数", "number");
+        seed("redeem_system_enabled", "0", "卡密系统启用状态", "boolean");
     }
 
     private void seed(String key, String value, String label, String type) {

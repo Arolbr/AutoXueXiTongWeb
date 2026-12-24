@@ -32,4 +32,12 @@ public class TaskEntity {
     private Integer queuePos;
     private LocalDateTime createdAt;
     private LocalDateTime finishedAt;
+    /** 本次执行唯一标识：额度确认/日志幂等键 */
+    private String executionId;
+    /** Python Core 确认 TASK_STARTED 后写入 */
+    private LocalDateTime startedAt;
+    /** 用户端已删除（仅从用户列表隐藏；管理员仍可见） */
+    private Integer userDeleted;
+    /** 管理员端已删除（仅从管理员列表隐藏；用户仍可见） */
+    private Integer adminDeleted;
 }

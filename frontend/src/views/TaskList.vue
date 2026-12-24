@@ -48,12 +48,12 @@ async function create() {
 }
 
 async function remove(id: number) {
-  if (!confirm(`删除任务 #${id} 的记录？`)) return;
+  if (!confirm(`从我的任务列表删除任务 #${id}？（管理员端仍会保留，直到管理员也删除后才彻底清除）`)) return;
   try { await api.deleteTask(id); await refresh(); } catch (e: any) { error.value = e.message; }
 }
 
 async function removeIdle() {
-  if (!confirm("删除所有【未在运行】的任务记录？")) return;
+  if (!confirm("从我的任务列表删除所有已结束任务记录？（管理员端仍保留，直到管理员也删除后才彻底清除）")) return;
   try { await api.deleteIdleTasks(); await refresh(); } catch (e: any) { error.value = e.message; }
 }
 
@@ -107,6 +107,7 @@ onBeforeUnmount(() => { if (timer) window.clearInterval(timer); closeWs?.(); });
             <button
               v-if="t.status === 'RUNNING' || t.status === 'PENDING'"
               @click="stop(t.id)">停止</button>
+            <button class="danger mini" @click="remove(t.id)">删除</button>
           </td>
         </tr>
         <tr v-if="!tasks.length"><td colspan="6" class="hint empty">还没有任务，去「开始刷课」建一个吧</td></tr>

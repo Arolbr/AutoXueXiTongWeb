@@ -184,5 +184,44 @@ export const api = {
     req<any>(`/api/admin/users/${id}/bans`, { method: "PUT", body: JSON.stringify({ flags }) }),
   adminUserConfig: (id: number) => req<any>(`/api/admin/users/${id}/config`),
   setQuota: (id: number, quota: number) =>
-    req<any>(`/api/admin/users/${id}/quota`, { method: "PUT", body: JSON.stringify({ quota }) })
+    req<any>(`/api/admin/users/${id}/quota`, { method: "PUT", body: JSON.stringify({ quota }) }),
+
+  // ---- 卡密 / 额度 / 任务限制 ----
+  quotaMe: () => req<any>("/api/quota/me"),
+  redeemCard: (code: string) =>
+    req<any>("/api/quota/redeem", { method: "POST", body: JSON.stringify({ code }) }),
+  adminRedeemConfig: () => req<{ enabled: boolean }>("/api/admin/redeem/config"),
+  adminRedeemConfigSet: (enabled: boolean) =>
+    req<any>("/api/admin/redeem/config", { method: "PUT", body: JSON.stringify({ enabled }) }),
+  adminRedeemBatches: () => req<any[]>("/api/admin/redeem/batches"),
+  adminRedeemCreateBatch: (payload: any) =>
+    req<any>("/api/admin/redeem/batches", { method: "POST", body: JSON.stringify(payload) }),
+  adminRedeemVoidBatch: (id: number) =>
+    req<any>(`/api/admin/redeem/batches/${id}/void`, { method: "POST" }),
+  adminRedeemCards: (params: { batchId?: number | ""; status?: string; code?: string }) => {
+    const q = new URLSearchParams();
+    if (params.batchId) q.set("batchId", String(params.batchId));
+    if (params.status) q.set("status", params.status);
+    if (params.code) q.set("code", params.code);
+    return req<any[]>(`/api/admin/redeem/cards?${q.toString()}`);
+  },
+  adminRedeemDisableCard: (id: number) =>
+    req<any>(`/api/admin/redeem/cards/${id}/disable`, { method: "POST" }),
+  adminUserQuota: (id: number) => req<any>(`/api/admin/quota/users/${id}`),
+  adminUserLimits: (id: number, payload: any) =>
+    req<any>(`/api/admin/quota/users/${id}/limits`, { method: "PUT", body: JSON.stringify(payload) }),
+  adminUserGrant: (id: number, payload: any) =>
+    req<any>(`/api/admin/quota/users/${id}/grant`, { method: "POST", body: JSON.stringify(payload) }),
+  adminUserDeduct: (id: number, payload: any) =>
+    req<any>(`/api/admin/quota/users/${id}/deduct`, { method: "POST", body: JSON.stringify(payload) }),
+  adminUserRefund: (id: number, payload: any) =>
+    req<any>(`/api/admin/quota/users/${id}/refund`, { method: "POST", body: JSON.stringify(payload) }),
+  adminTaskQuota: (id: number) => req<any[]>(`/api/admin/quota/tasks/${id}/details`)
+  ,quotaHideRedemption: (cardId: number) => req<any>(`/api/quota/redemptions/${cardId}`, { method: "DELETE" }),
+  quotaHideLedger: (ledgerId: number) => req<any>(`/api/quota/ledger/${ledgerId}`, { method: "DELETE" }),
+  adminRedeemDeleteBatch: (id: number) => req<any>(`/api/admin/redeem/batches/${id}`, { method: "DELETE" }),
+  adminRedeemDeleteCard: (id: number) => req<any>(`/api/admin/redeem/cards/${id}`, { method: "DELETE" }),
+  adminQuotaDeleteGrant: (id: number) => req<any>(`/api/admin/quota/grants/${id}`, { method: "DELETE" }),
+  adminQuotaHideLedger: (id: number) => req<any>(`/api/admin/quota/ledger/${id}`, { method: "DELETE" }),
+  adminQuotaDeleteLaunch: (id: number) => req<any>(`/api/admin/quota/launches/${id}`, { method: "DELETE" })
 };

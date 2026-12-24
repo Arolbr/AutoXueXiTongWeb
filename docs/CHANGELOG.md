@@ -3,6 +3,44 @@
 版本号跟随 Python 核心：核心 `Kanade-2.11` 对应本服务这一批改动。
 每个版本按「功能 / 修复 / 安全」分组记录，一行一条。
 
+## 卡密与用户额度系统（未发布）
+
+### 功能
+- **多类型卡密**：GENERAL 通用课程额度 / COURSE 指定课程额度（stable course key）/ SECTION 指定板块额度（video/document/quiz/homework）；管理员后台「卡密与额度管理」支持批量签发（1~5000）、生成后一次性显示/下载 TXT/CSV、脱敏查询、单张禁用、批次作废（仅未兑换）。
+- **统一额度账户**：`user_quota_grant` 独立授权（total/used/reserved）、`user_quota_ledger` 全流水（GRANT/RESERVE/CONSUME/RELEASE/REFUND/ADMIN_GRANT/ADMIN_DEDUCT）、`task_quota_usage` + `task_quota_detail` 任务逐课程/板块/授权明细；管理员可查看、增加、扣减、退款/返还（必须原因，独立流水，不删原消费）。
+- **方案 B 额度优先级**：SECTION → COURSE → GENERAL；纯计算 `QuotaPlanner` 生成完整计划，任一板块/课程不足整案作废回退下一优先级，绝不混扣。
+- **任务使用限制**：每用户 `task_window_hours` / `task_max_launches` / `task_max_courses`（旧用户默认 24 / 0不限 / 0不限）；真实滑动窗口按确认启动时间统计；排队/预占不消耗次数，确认 TASK_STARTED 才正式计数；修改限制立即生效且保留历史启动记录。
+- **Python Core 启动确认握手**：Java `start` 带 `taskId/executionId`；Python 初始化完成发出 `task_started` 并等待 `start_ack`，收到 ok=true 才进入 Runner 真正执行；Java 在确认事务里把额度 RESERVED→CONSUMED、task_launch RESERVED→CONFIRMED 并写流水与 `task.started_at`。
+- **预占/释放/对账**：提交任务同事务预占额度+启动名额；确认前失败/超时/取消/删除释放并写 RELEASE；确认后失败/取消不自动退款；启动对账与服务每 5 分钟回收过期/孤儿预占（默认 24h TTL，可配置）。
+- **卡密系统独立开关**：默认关闭，持久化 `sys_setting.redeem_system_enabled`，后端强制校验并写 `quota_audit_log`；关闭时禁止签发/兑换但历史仍可查、已发放额度仍可消费；无额度老用户在关闭时保持旧行为兼容。
+- **用户端**：「我的任务」页顶部「我的额度与卡密兑换」显示通用/各指定课程/板块余额、最近窗口启动次数与剩余、单次最多课程数、兑换卡密、兑换记录、个人流水（仅本人）。
+- **管理员端**：Admin 新增「卡密与额度管理」标签页：开关、批次、卡密、用户额度/流水/启动记录、任务限制、手动增减/退款。
+
+### 数据库变化
+- `app_user` 新增 `task_window_hours INT NOT NULL DEFAULT 24`、`task_max_launches INT NOT NULL DEFAULT 0`、`task_max_courses INT NOT NULL DEFAULT 0`；**原 `app_user.quota` 语义保持不变（同时活跃任务数上限）**。
+- `task` 新增 `execution_id VARCHAR(64)`（唯一索引）、`started_at DATETIME`；启动时自动给旧 PENDING 任务补 executionId。
+- 新增表：`redeem_card_batch`、`redeem_card`、`user_quota_grant`、`user_quota_ledger`、`task_quota_usage`、`task_quota_detail`、`task_launch`、`quota_audit_log`。
+- 提供 `docs/migration-quota.sql`（MySQL 8 可重复执行、不删旧数据），`schema-mysql.sql` 同步更新；应用启动也会幂等补表/补列/seed 开关=0。
+
+### 兼容性与安全
+- 课程列表去重修复：学习通同一门课可能返回多个教学班（相同 courseId、不同 clazzId，例如遗传学/高等数学）；Python Core `list_courses()` 与 bridge、后端 `CourseService` 三层按 `courseId` 合并，只保留 `clazzId` 较大的较新班级；不同 courseId 的同名课程不会误合并。用户端和管理员端读取课程列表均生效。
+- 卡密签发必须绑定用户：批次与卡密新增 `bound_user_id / bound_account / issued_at`，管理端创建批次必选用户；兑换时后端校验绑定用户 ID 与账号快照，非绑定用户即使持有卡密也 403 且不改变卡密状态；旧版未绑定卡密不再允许兑换，需按用户重新签发。用户端「我的卡密兑换列表」展示卡密ID、卡密额度、兑换时间等，方便自查。
+- 新增「全部用户」签发对象：批次与卡密新增 `bound_all_users`（0/1）；管理端绑定用户下拉新增「全部用户」，通用/板块额度可选择全部用户（指定课程额度仍必须选具体用户）；全部用户卡密任何登录用户均可兑换，但事务行锁 + 条件状态更新保证每张只能成功兑换一次，兑换后立即变为 REDEEMED（界面显示「已兑换（已失效）」），其他用户再兑换返回 409 且不发放额度。
+- 卡密有效期截止时间校验：签发时 `expiresAt` 必须晚于当前发卡时间（后端 400 拒绝早于/等于；管理端 datetime-local 增加 min 且提交前校验），已兑换/过期规则不变。
+- 任务双侧软删除：`task` 新增 `user_deleted / admin_deleted`；用户删除自己的任务仅置 `user_deleted=1`（管理员端仍可见），管理员删除仅置 `admin_deleted=1`（用户端仍可见），双方都删除后才物理删除任务与日志；运行中/排队中任务不可直接删除（先停止）。用户任务列表新增每行删除按钮，管理员/用户批量清理遵循同样规则。
+- 卡密与额度列表删除按钮：管理端批次（无已兑换可删，有已兑换拒绝保留账目）、卡密（未兑换/已禁用可删，已兑换拒绝）、额度授权（未使用可软删除，已消耗/预占拒绝）、流水（管理员端隐藏 `admin_hidden`）、启动记录（仅 RELEASED 可删，CONFIRMED/RESERVED 拒绝）；用户端卡密兑换列表/额度流水列表支持单侧隐藏删除（`user_hidden`，管理员端与数据库审计保留）。`user_quota_grant.deleted`、`redeem_card.user_hidden`、`user_quota_ledger.user_hidden/admin_hidden` 已加入自动迁移与 SQL。
+- 管理端签发表单按额度细分：通用额度 / 指定课程额度 / 板块额度；指定课程从绑定用户的课程列表下拉选择具体课程（显示课程名 + stable key，带出目标名称，读取失败可手填 key）；板块额度用四个独立按钮细分视频额度、文档额度、章节测验额度、作业额度；后端严格校验板块枚举、课程 key 与通用额度不得带目标，并自动补板块中文显示名。
+- 指定课程额度收紧：未选择绑定用户时禁用「指定课程额度」；课程只能从绑定用户学习通课程列表下拉选择，移除手填课程 key 兜底；读取失败/课程为空时禁止签发并提示用户重新登录；后端创建批次时再次读取绑定用户课程列表校验课程归属，并强制以课程列表中的真实课程名覆盖 targetLabel。
+- 指定课程额度的单张额度固定为 1 门：管理端选择指定课程额度后额度输入框禁用并固定为 1，后端拒绝 `COURSE + quotaAmount != 1`；需要多次使用同一课程请签发多张卡密。通用/板块额度仍可填写多门。
+- 用户端新增独立底部/顶部导航「卡密兑换」标签页（位于「高级」旁边），集中展示我的额度、卡密兑换输入、卡密兑换列表与流水；不再混在「我的任务」页面里。
+- 向导课程选择修复：已保存的 `course_ids` 与当前去重后的课程列表对齐并去重，去重后不再出现“只看到一门课但已选 2 门”的幽灵选择。
+- 板块额度测试修复：向导默认只勾选「视频」板块（文档/章测/作业需用户按本次额度自行勾选）；提交 `do_document=false` 时后端同步关闭历史配置可能残留的 `do_audio`，避免只兑换视频板块卡却因隐藏的文档/音频标志被要求额外扣文档额度；额度不足错误信息改为列出具体缺口（如「视频额度需要 1 可用 1、文档额度需要 1 可用 0」、缺少指定课程额度、通用额度缺口）以及当前任务所选板块。
+- 卡密与额度管理/用户卡密兑换页面所有列表统一分页（每页 8 条，带首页/上一页/下一页/末页与总条数），包括批次、卡密、用户额度授权、额度流水、最近启动记录、卡密兑换列表；避免历史记录拖得很长。
+- 卡密明文不落库：只存规范化大写去分隔符后的 SHA-256 与掩码；列表/日志不返回完整卡密，原始卡密仅签发响应一次。
+- 同一用户额度/卡密/调整操作锁 `app_user` 行并用条件更新，防并发超额；卡密兑换 `FOR UPDATE` + 条件状态更新，一卡只能成功一次。
+- 任务 `task_started` 以 `taskId+executionId` 幂等，重复事件不重复扣费；已确认的扣费不因普通失败/取消删除，退款独立记账。
+- 旧版 Java 不识别新协议/新表；升级后请使用新版启动脚本，旧 PENDING 任务兼容（无预占记录确认时补 CONFIRMED，不扣课程额度）。
+
 ## 2.11
 
 对应核心 `Kanade-2.11 version`。

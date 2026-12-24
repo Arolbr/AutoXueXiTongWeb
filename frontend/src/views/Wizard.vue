@@ -11,7 +11,8 @@ const keyword = ref("");
 const page = ref(1);
 const PAGE_SIZE = 9;
 
-const flags = reactive({ video: true, document: true, quiz: false, homework: false });
+// 默认只勾选「视频」，文档/章节测验/作业由用户按本次额度自行勾选（避免只兑换了视频板块额度却默认带上文档）
+const flags = reactive({ video: true, document: false, quiz: false, homework: false });
 const banned = ref<string[]>([]);            // 管理员禁用的板块
 const isBanned = (m: string) => banned.value.includes(m);
 const busy = ref(false);
@@ -50,6 +51,10 @@ async function loadCourses() {
   try {
     allCourses.value = await api.courses();
     page.value = 1;
+    // 课程列表可能已按 courseId 去重，或用户课程发生变化：把上次保存的选择过滤到当前可见课程并去重，
+    // 避免出现“只看到一门课但已选 2 门”的幽灵选择。
+    const valid = new Set(allCourses.value.map((c) => c.key));
+    picked.value = [...new Set(picked.value)].filter((k) => valid.has(k));
   } catch (e: any) {
     error.value = "课程读取失败：" + e.message;
   } finally {
@@ -65,7 +70,8 @@ async function loadConfig() {
     banned.value = String(c.banFlags || "").split(",").map((s) => s.trim()).filter(Boolean);
     if (c.config?.do_quiz) flags.quiz = true;
     if (c.config?.do_homework) flags.homework = true;
-    if (Array.isArray(c.config?.course_ids)) picked.value = c.config.course_ids;
+    // 课程选择不继承历史配置：每次登录/进入向导都从空选择开始，由用户重新勾选本次要刷的课程
+    picked.value = [];
     if (isBanned("video")) flags.video = false;
     if (isBanned("document")) flags.document = false;
     if (isBanned("quiz")) flags.quiz = false;

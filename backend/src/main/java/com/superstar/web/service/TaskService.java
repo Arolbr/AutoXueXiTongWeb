@@ -51,6 +51,8 @@ public class TaskService {
 
     @Value("${superstar.auto-retry-face:2}")
     private int autoRetryFace;
+    @Value("${superstar.start-ack-timeout-seconds:30}")
+    private int startAckTimeout = 30;
     /** 人脸自动核验暂停开关；默认 false，不再向任务进程注入人脸视频/照片 */
     @Value("${superstar.face-auto-enabled:false}")
     private boolean faceAutoEnabled;
@@ -78,6 +80,7 @@ public class TaskService {
     private final IniBuilder iniBuilder;
     private final com.superstar.web.ws.AdminSocket admin;
     private final CookieVault cookieVault;
+    private final QuotaService quotaService;
     private final org.springframework.transaction.support.TransactionTemplate txTemplate;
 
     /**
@@ -125,6 +128,7 @@ public class TaskService {
                        ConfigService configService, SettingsService settingsService, ProgressCache progressCache, com.superstar.web.ws.UserSocket userSocket, IniBuilder iniBuilder,
                        com.superstar.web.ws.AdminSocket admin,
                        CookieVault cookieVault,
+                       QuotaService quotaService,
                        org.springframework.transaction.PlatformTransactionManager txManager) {
         this.taskMapper = taskMapper;
         this.eventMapper = eventMapper;
@@ -137,6 +141,7 @@ public class TaskService {
         this.iniBuilder = iniBuilder;
         this.admin = admin;
         this.cookieVault = cookieVault;
+        this.quotaService = quotaService;
         this.txTemplate = new org.springframework.transaction.support.TransactionTemplate(txManager);
     }
 
@@ -534,7 +539,8 @@ public class TaskService {
     /** 任务归属校验：只有本人（或管理员）能看事件、发验证码、停止、续跑。 */
     public boolean isOwner(Long taskId, Long userId) {
         TaskEntity t = taskMapper.selectById(taskId);
-        return t != null && t.getUserId() != null && t.getUserId().equals(userId);
+        return t != null && t.getUserId() != null && t.getUserId().equals(userId)
+                && (t.getUserDeleted() == null || t.getUserDeleted() == 0);
     }
 
     /** 取任务所属账号当前配置里的 Key（库里只有密文，这里拿明文）。 */
@@ -649,7 +655,10 @@ public class TaskService {
             nt.setRetryCount(0);
             nt.setPriority(0);
             nt.setCreatedAt(LocalDateTime.now());
+            nt.setExecutionId(java.util.UUID.randomUUID().toString().replace("-", ""));
             taskMapper.insert(nt);
+            // 与插入任务同一事务：校验课程数/启动次数/额度并预占；不满足则整个事务回滚
+            quotaService.reserveForNewTask(nt);
             return nt;
         });
         if (t == null) throw new IllegalStateException("创建任务失败");
@@ -665,7 +674,7 @@ public class TaskService {
 
     public List<TaskEntity> list(Long userId) {
         List<TaskEntity> all = taskMapper.selectList(new QueryWrapper<TaskEntity>()
-                .eq(userId != null, "user_id", userId).orderByDesc("id"));
+                .eq(userId != null, "user_id", userId).eq("user_deleted", 0).orderByDesc("id"));
         // 给排队中的任务标上序号（前端显示"第 N 位，等待中"）
         List<TaskEntity> queue = queue();
         for (TaskEntity t : all) {
@@ -734,7 +743,7 @@ public class TaskService {
     /** 管理端：待跑队列（按优先级、id 排序）。 */
     public List<TaskEntity> queue() {
         return taskMapper.selectList(new QueryWrapper<TaskEntity>()
-                .eq("status", "PENDING").orderByDesc("priority").orderByAsc("id"));
+                .eq("status", "PENDING").eq("admin_deleted", 0).orderByDesc("priority").orderByAsc("id"));
     }
 
     /** 管理端：改优先级（越大越先跑）。 */
@@ -801,37 +810,85 @@ public class TaskService {
         return n;
     }
 
-    public boolean deleteTask(Long taskId) {
+    /** 用户删除自己的任务记录：只从用户端隐藏（user_deleted=1），管理员端仍可见；管理员也删除后才物理清理。 */
+    public boolean deleteTaskByUser(Long taskId, Long userId) {
+        return softDeleteTask(taskId, false, userId);
+    }
+
+    /** 管理员删除任务记录：只从管理员端隐藏（admin_deleted=1），用户端仍可见；用户也删除后才物理清理。 */
+    public boolean deleteTaskByAdmin(Long taskId) {
+        return softDeleteTask(taskId, true, null);
+    }
+
+    private boolean softDeleteTask(Long taskId, boolean byAdmin, Long actorUserId) {
         TaskEntity t;
-        boolean gone;
         synchronized (schedLock) {
             t = taskMapper.selectById(taskId);
             if (t == null) return false;
-            if ("RUNNING".equals(t.getStatus()) || runtimes.containsKey(taskId)) {
+            if (!byAdmin && (actorUserId == null || t.getUserId() == null || !t.getUserId().equals(actorUserId))) {
                 throw new org.springframework.web.server.ResponseStatusException(
-                        org.springframework.http.HttpStatus.BAD_REQUEST, "任务正在运行，请先停止再删除");
+                        org.springframework.http.HttpStatus.NOT_FOUND, "任务不存在");
             }
-            // 和调度器领取任务互斥：避免刚被领取（甚至已提交执行池）的 PENDING 任务被直接删掉
-            eventMapper.delete(new QueryWrapper<TaskEvent>().eq("task_id", taskId));
-            gone = taskMapper.deleteById(taskId) > 0;
+            if ("RUNNING".equals(t.getStatus()) || "PENDING".equals(t.getStatus()) || runtimes.containsKey(taskId)) {
+                throw new org.springframework.web.server.ResponseStatusException(
+                        org.springframework.http.HttpStatus.BAD_REQUEST, "任务正在运行或排队中，请先停止任务再删除");
+            }
+            boolean userGone = t.getUserDeleted() != null && t.getUserDeleted() == 1;
+            boolean adminGone = t.getAdminDeleted() != null && t.getAdminDeleted() == 1;
+            // 对方已经删过：双方都删了，真正物理清理任务与日志
+            if (byAdmin ? userGone : adminGone) {
+                eventMapper.delete(new QueryWrapper<TaskEvent>().eq("task_id", taskId));
+                return taskMapper.deleteById(taskId) > 0;
+            }
+            taskMapper.update(null, new UpdateWrapper<TaskEntity>()
+                    .eq("id", taskId)
+                    .set(byAdmin ? "admin_deleted" : "user_deleted", 1));
         }
-        try {   // 删除推送
+        try {
             admin.signal("queue");
             if (t.getUserId() != null) userSocket.signal(t.getUserId(), "tasks");
         } catch (Exception ignored) {
         }
-        return gone;
+        return true;
     }
 
-    /** 清空所有"未在运行"的任务记录，返回删除条数。 */
-    public int deleteIdleTasks(Long userId) {
+    public int deleteIdleTasksByUser(Long userId) {
+        return deleteIdleTasksInternal(false, userId);
+    }
+
+    public int deleteIdleTasksByAdmin() {
+        return deleteIdleTasksInternal(true, null);
+    }
+
+    /** 清理已结束任务记录：按当前操作方单侧软删除；双方都删过则物理删除。返回处理的记录数。 */
+    private int deleteIdleTasksInternal(boolean byAdmin, Long userId) {
         List<TaskEntity> list = taskMapper.selectList(new QueryWrapper<TaskEntity>()
-                .eq(userId != null, "user_id", userId)
+                .eq(!byAdmin && userId != null, "user_id", userId)
+                .eq(byAdmin ? "admin_deleted" : "user_deleted", 0)
                 .in("status", java.util.List.of("DONE", "FAILED", "STOPPED")));
         int n = 0;
-        for (TaskEntity t : list) {
-            eventMapper.delete(new QueryWrapper<TaskEvent>().eq("task_id", t.getId()));
-            n += taskMapper.deleteById(t.getId());
+        synchronized (schedLock) {
+            for (TaskEntity t : list) {
+                TaskEntity fresh = taskMapper.selectById(t.getId());
+                if (fresh == null) continue;
+                if (!java.util.List.of("DONE", "FAILED", "STOPPED").contains(fresh.getStatus())) continue;
+                boolean userGone = fresh.getUserDeleted() != null && fresh.getUserDeleted() == 1;
+                boolean adminGone = fresh.getAdminDeleted() != null && fresh.getAdminDeleted() == 1;
+                if (byAdmin ? userGone : adminGone) {
+                    eventMapper.delete(new QueryWrapper<TaskEvent>().eq("task_id", fresh.getId()));
+                    if (taskMapper.deleteById(fresh.getId()) > 0) n++;
+                } else {
+                    taskMapper.update(null, new UpdateWrapper<TaskEntity>()
+                            .eq("id", fresh.getId())
+                            .set(byAdmin ? "admin_deleted" : "user_deleted", 1));
+                    n++;
+                }
+            }
+        }
+        try {
+            admin.signal("queue");
+            if (!byAdmin && userId != null) userSocket.signal(userId, "tasks");
+        } catch (Exception ignored) {
         }
         return n;
     }
@@ -853,6 +910,7 @@ public class TaskService {
             rt = runtimes.get(taskId);
         }
         if (rt != null) rt.cancel();   // 与 startIfActive 同锁：启动前取消就不会启动，启动后取消立刻杀进程树
+        quotaService.releaseUnconfirmedForTask(taskId, "用户停止任务（未确认启动）");
         admin.signal("queue");
         wakeScheduler();
     }
@@ -893,6 +951,15 @@ public class TaskService {
                 if (free <= 0) break;
                 Long id = t.getId();
                 if (id == null || runtimes.containsKey(id)) continue;
+                if (t.getExecutionId() == null || t.getExecutionId().isBlank()) {
+                    String eid = java.util.UUID.randomUUID().toString().replace("-", "");
+                    try {
+                        taskMapper.update(null, new UpdateWrapper<TaskEntity>().eq("id", id).set("execution_id", eid));
+                        t.setExecutionId(eid);
+                    } catch (Exception e) {
+                        log.warn("任务 {} 补 executionId 失败: {}", id, e.toString());
+                    }
+                }
                 TaskRuntime rt = new TaskRuntime(id, this::killTree);
                 runtimes.put(id, rt);   // 先登记并发槽，stop 才能看到并取消
                 boolean claimed = false;
@@ -943,6 +1010,12 @@ public class TaskService {
             wakeScheduler();
             return;
         }
+        String executionId = task.getExecutionId();
+        if (executionId == null || executionId.isBlank()) {
+            executionId = java.util.UUID.randomUUID().toString().replace("-", "");
+            taskMapper.update(null, new UpdateWrapper<TaskEntity>().eq("id", taskId).set("execution_id", executionId));
+            task.setExecutionId(executionId);
+        }
         socket.broadcast(taskId, "{\"type\":\"status\",\"status\":\"RUNNING\"}");
         admin.signal("queue");
 
@@ -950,6 +1023,7 @@ public class TaskService {
         Process procRef = null;
         Integer exitCode = null;
         String failure = null;
+        boolean startConfirmed = false;
         try {
             String cfg = task.getConfigText() == null ? "" : task.getConfigText();
             // 库里存的是脱敏 ini（api_key 为空），真正执行前用当前账号的 Key 回填
@@ -981,6 +1055,7 @@ public class TaskService {
                     java.nio.file.Path.of(superstarHome).toAbsolutePath().toString());
             String profileTag = "chrome-profile-" + taskId + "-" + System.currentTimeMillis();
             pb.environment().put("SUPERSTAR_PROFILE", profileTag);
+            pb.environment().put("SUPERSTAR_START_ACK_TIMEOUT", String.valueOf(Math.max(1, startAckTimeout)));
             // 人脸：只有明确开启 face-auto-enabled 时才注入；当前默认暂停自动核验
             if (faceAutoEnabled) {
                 try {
@@ -1042,7 +1117,9 @@ public class TaskService {
             BufferedWriter stdin = new BufferedWriter(new OutputStreamWriter(proc.getOutputStream(), StandardCharsets.UTF_8));
             stdins.put(taskId, stdin);
             if (rt.isCancelled()) return;
-            stdin.write(json.writeValueAsString(Map.of("cmd", "start", "config", cfg)));
+            stdin.write(json.writeValueAsString(Map.of(
+                    "cmd", "start", "config", cfg,
+                    "taskId", String.valueOf(taskId), "executionId", executionId)));
             stdin.write("\n");
             stdin.flush();
 
@@ -1050,6 +1127,20 @@ public class TaskService {
             try (BufferedReader out = new BufferedReader(new InputStreamReader(proc.getInputStream(), StandardCharsets.UTF_8))) {
                 String line;
                 while ((line = out.readLine()) != null) {
+                    try {
+                        JsonNode nd = json.readTree(line);
+                        if (nd != null && "task_started".equals(nd.path("type").asText())) {
+                            String eid = nd.path("executionId").asText("");
+                            String tidText = nd.path("taskId").asText("");
+                            boolean match = executionId.equals(eid)
+                                    && (tidText.isBlank() || tidText.equals(String.valueOf(taskId)));
+                            boolean ok = match && quotaService.confirmTaskStarted(taskId, executionId);
+                            if (ok) startConfirmed = true;
+                            else if (failure == null) failure = "后端未确认任务启动（额度不足、预占失效或任务已取消）";
+                            sendStartAck(stdin, executionId, ok);
+                        }
+                    } catch (Exception ignored) {
+                    }
                     handleLine(taskId, seq.incrementAndGet(), line);
                     if (line.contains("E1003")) captcha = true;
                     if (line.contains("\"type\":\"captcha\"") || line.contains("\"type\": \"captcha\"")) {
@@ -1074,6 +1165,12 @@ public class TaskService {
                     procRef.waitFor(5, TimeUnit.SECONDS);
                 } catch (Exception ignored) {
                 }
+            }
+            // 只有 Python Core 发来匹配的 TASK_STARTED 并确认成功才扣费；之前任何失败/取消都释放预占，
+            // 已确认启动后的执行失败/用户取消不退款（保留真实启动与消费记录）。
+            if (!startConfirmed) {
+                quotaService.releaseUnconfirmed(taskId, executionId,
+                        rt.isCancelled() ? "用户取消任务（尚未确认启动）" : "任务在确认启动前失败，释放预占");
             }
             running.remove(taskId);
             stdins.remove(taskId);
@@ -1173,6 +1270,19 @@ public class TaskService {
                     }
                 }, retryDelay, TimeUnit.SECONDS);
             }
+        }
+    }
+
+    /** 回复 Python start_ack；与 captcha/deny 等命令共用同一个 writer，加锁避免并发写坏 JSONL。 */
+    private void sendStartAck(BufferedWriter w, String executionId, boolean ok) {
+        try {
+            synchronized (w) {
+                w.write(json.writeValueAsString(Map.of("cmd", "start_ack", "executionId", executionId, "ok", ok)));
+                w.write("\n");
+                w.flush();
+            }
+        } catch (Exception e) {
+            log.warn("发送 start_ack 失败: {}", e.toString());
         }
     }
 
@@ -1298,6 +1408,7 @@ public class TaskService {
             long pending = taskMapper.selectCount(new QueryWrapper<TaskEntity>().eq("status", "PENDING"));
             if (stopped > 0) log.info("启动恢复：{} 个上次 RUNNING 的任务已置为 STOPPED", stopped);
             if (pending > 0) log.info("启动恢复：{} 个 PENDING 任务保留排队，等待调度器领取", pending);
+            quotaService.reconcileReservations();
             wakeScheduler();
         } catch (Exception e) {
             log.debug("启动清理失败: {}", e.toString());
