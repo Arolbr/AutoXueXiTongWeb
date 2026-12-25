@@ -37,6 +37,8 @@ jobs:
       - name: Run unittest suite
         working-directory: python-core
         run: python -m unittest discover -s tests -v
+      - name: Run bridge isolation/resource cleanup tests
+        run: python -m unittest discover -s python-bridge/tests -p "test_*.py" -v
       - name: Syntax check bridge and core
         run: python -m py_compile python-bridge/bridge.py python-core/superstar/api.py
       # 注意：tools/selftest.py 会读取真实 config.ini / 学习通 Cookie，并访问外部学习通接口；

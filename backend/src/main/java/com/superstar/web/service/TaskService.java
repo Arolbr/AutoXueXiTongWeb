@@ -1159,7 +1159,7 @@ public class TaskService {
                             boolean ok = match && quotaService.confirmTaskStarted(taskId, executionId);
                             if (ok) startConfirmed = true;
                             else if (failure == null) failure = "后端未确认任务启动（额度不足、预占失效或任务已取消）";
-                            if (!sendStartAck(stdin, executionId, ok)) {
+                            if (!sendStartAck(stdin, taskId, executionId, ok)) {
                                 if (failure == null) failure = "向 Python 进程发送启动确认失败";
                             }
                         }
@@ -1316,8 +1316,9 @@ public class TaskService {
     }
 
     /** 回复 Python start_ack；与 captcha/deny/start 共用 writeCommand 同一把 writer 锁。 */
-    private boolean sendStartAck(BufferedWriter w, String executionId, boolean ok) {
-        boolean sent = writeCommand(w, Map.of("cmd", "start_ack", "executionId", executionId, "ok", ok));
+    private boolean sendStartAck(BufferedWriter w, Long taskId, String executionId, boolean ok) {
+        boolean sent = writeCommand(w, Map.of("cmd", "start_ack", "taskId", String.valueOf(taskId),
+                "executionId", executionId, "ok", ok));
         if (!sent) log.warn("发送 start_ack 失败: executionId={}", executionId);
         return sent;
     }

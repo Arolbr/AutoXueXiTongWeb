@@ -5,6 +5,7 @@
 
 ## 0.1.5（版本统一更新）
 
+- Python Bridge 隔离与资源回收加固（2026-12-25）：密码登录改为独立子进程 + 独立 `LoginSession`（验证码队列/取消事件/临时目录均绑定会话，账号密码经 stdin 传入不出现在命令行）；登录 watchdog 超时/停止时强制结束登录子进程及其资源，子进程带父进程存活监控避免孤儿；`TaskExecutionContext` 绑定任务临时目录与启动 ACK，ACK 必须同时匹配 taskId+executionId（Java `start_ack` 已补 taskId）；check/progress 使用 `TemporaryDirectory` 上下文即用即清，task/login 临时目录统一注册在任务/登录完成、失败、退出时清理，不触碰 Java 持久 Cookie 文件；新增 `python-bridge/tests/test_bridge_context.py` 并接入 CI。
 - 管理员手动调整额度改为动态下拉：增加额度按类型动态展示（指定课程从所选学生课程列表下拉读取；板块额度从视频/文档/章节测验/作业下拉选择并自动带出名称，不再手填 targetId/targetLabel）；扣减额度从该学生现有额度授权下拉选择（显示类型、适用范围、可用数量）；退款/返还可选已消耗的额度授权，并从真实消费明细（adminUserQuota 新增 refundTasks）动态选择关联任务，不再要求管理员记忆或手填授权 ID/任务 ID；原因仍必填并记流水。
 - 卡密管理删除修复：历史批次/卡密列表的删除按钮此前对已兑换记录返回 400 导致“像没效果”；现未兑换卡密/无兑换批次物理删除，含已兑换记录的批次或已兑换卡密改为管理员端软删除隐藏（新增 `redeem_card_batch.admin_deleted` / `redeem_card.admin_deleted` 字段，保留数据库账目、额度来源、流水与用户兑换记录）；新增「一键删除全部批次」「一键删除全部卡密」按钮及 `DELETE /api/admin/redeem/batches`、`DELETE /api/admin/redeem/cards` 接口。
 - 健康监控改版：Admin 页不再每 15 秒 HTTP 轮询，改为首次 HTTP 拉取 + 管理端 WebSocket 实时推送 `health` 事件（默认每 3 秒，可通过 `superstar.health.push-interval-ms` / `SUPERSTAR_HEALTH_PUSH_INTERVAL_MS` 调整）；新增真实 Redis PING 状态/耗时、WebSocket 各通道（用户/管理/任务/登录）连接计数与在线用户数（user/task 通道按用户去重）；`WsMetrics` 只保存在线计数，不写数据库。
