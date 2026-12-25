@@ -4,15 +4,22 @@ import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.fasterxml.jackson.databind.node.BooleanNode;
+import com.fasterxml.jackson.databind.node.DoubleNode;
 import com.superstar.web.entity.AppConfig;
 import com.superstar.web.mapper.AppConfigMapper;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
+import org.springframework.web.server.ResponseStatusException;
 
+import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.util.HashMap;
+import java.util.Iterator;
 import java.util.Map;
+import java.util.regex.Pattern;
 
 /**
  * 配置按账号存 MySQL，内容是 JSON（不是 ini 文本）。
@@ -68,12 +75,25 @@ public class ConfigService {
                 }
             }
         }
+        JsonNode vis = cfg.get("vision");
+        if (vis instanceof ObjectNode visObj) {
+            String stored = visObj.path("api_key").asText("");
+            if (!stored.isEmpty()) {
+                String plain = cipher.decrypt(stored);
+                visObj.put("api_key", plain);
+                boolean legacyPlain = !SecretCipher.isEncrypted(stored);
+                boolean needsReencrypt = legacyPlain
+                        || (!plain.isEmpty() && !cipher.decryptsWithPrimary(stored));
+                if (!plain.isEmpty() && needsReencrypt) upgradeToEncrypted(c, cfg);
+            }
+        }
         return cfg;
     }
 
     public void save(String account, JsonNode cfg) {
         ObjectNode out = cfg != null && cfg.isObject()
                 ? ((ObjectNode) cfg).deepCopy() : json.createObjectNode();
+        validateForUse(out);
         JsonNode ai = out.get("ai");
         if (ai instanceof ObjectNode aiObj) {
             String incoming = aiObj.path("api_key").asText("");
@@ -86,9 +106,207 @@ public class ConfigService {
                 aiObj.put("api_key", cipher.encrypt(plain));
             }
         }
-        // 高级设置只认白名单里的键，并且任何敏感字段都不许从这里进库
-        sanitizeAdv(out);
+        JsonNode vis = out.get("vision");
+        if (vis instanceof ObjectNode visObj) {
+            String incoming = visObj.path("api_key").asText("");
+            if (looksMasked(incoming)) {
+                visObj.put("api_key", currentVision(account).apiKey());
+            }
+            String plainV = visObj.path("api_key").asText("");
+            if (!plainV.isEmpty()) visObj.put("api_key", cipher.encrypt(plainV));
+        }
         upsert(key(account), out.toString());
+    }
+
+    private static ResponseStatusException badConfig(String msg) {
+        return new ResponseStatusException(HttpStatus.BAD_REQUEST, msg);
+    }
+
+    private static boolean hasControl(String v) {
+        return v != null && v.chars().anyMatch(c -> c < 0x20 || c == 0x7f);
+    }
+
+    private static final Pattern COURSE_ID = Pattern.compile("^[A-Za-z0-9_.:\\-]{1,200}$");
+
+    /**
+     * 严格校验并规范化配置（M-01 修复核心）：
+     * 拒绝 adv 中未知/敏感键、按 schema 校验类型与范围、拒绝任何控制字符/换行、限制 course_ids。
+     * 任何非法输入直接 400，不会落库、不会拼进 config.ini。
+     */
+    public void validateForUse(ObjectNode cfg) {
+        JsonNode adv = cfg.get("adv");
+        if (adv != null && !adv.isNull()) {
+            if (!(adv instanceof ObjectNode advObj)) throw badConfig("高级设置格式不正确");
+            Iterator<String> names = advObj.fieldNames();
+            while (names.hasNext()) {
+                String name = names.next();
+                if (!SettingsSchema.ALLOWED_KEYS.contains(name)) {
+                    throw badConfig("高级设置包含不允许的配置项：" + name);
+                }
+            }
+            try {
+                SettingsSchema.normalizeAdv(advObj);
+            } catch (IllegalArgumentException e) {
+                throw badConfig(e.getMessage());
+            }
+        }
+        if (cfg.has("password")) {
+            JsonNode p = cfg.get("password");
+            if (!p.isTextual()) throw badConfig("密码配置格式错误");
+            String v = p.textValue();
+            if (v.length() > 512 || hasControl(v)) throw badConfig("密码配置包含非法字符");
+        }
+        JsonNode ids = cfg.get("course_ids");
+        if (ids != null && !ids.isNull()) {
+            if (!ids.isArray()) throw badConfig("课程列表格式错误");
+            if (ids.size() > 500) throw badConfig("课程数量过多");
+            for (JsonNode id : ids) {
+                if (!id.isTextual()) throw badConfig("课程 ID 必须是字符串");
+                String v = id.textValue();
+                if (!COURSE_ID.matcher(v).matches()) throw badConfig("课程 ID 格式不合法：" + v);
+            }
+        }
+        for (String f : java.util.List.of("do_video", "do_document", "do_audio", "do_quiz", "do_homework", "parallel")) {
+            if (!cfg.has(f)) continue;
+            JsonNode n = cfg.get(f);
+            if (n.isBoolean()) continue;
+            if (n.isTextual() && ("true".equalsIgnoreCase(n.textValue()) || "false".equalsIgnoreCase(n.textValue()))) {
+                cfg.set(f, BooleanNode.valueOf(Boolean.parseBoolean(n.textValue())));
+                continue;
+            }
+            throw badConfig("任务开关 " + f + " 必须是布尔值");
+        }
+        if (cfg.has("playback_rate")) {
+            JsonNode n = cfg.get("playback_rate");
+            if (!n.isNumber() && !n.isTextual()) throw badConfig("播放倍速必须是数字");
+            BigDecimal rate;
+            try { rate = new BigDecimal(n.asText().trim()); }
+            catch (Exception e) { throw badConfig("播放倍速必须是数字"); }
+            if (rate.compareTo(new BigDecimal("0.25")) < 0 || rate.compareTo(new BigDecimal("8")) > 0) {
+                throw badConfig("播放倍速超出允许范围（0.25~8）");
+            }
+            cfg.set("playback_rate", DoubleNode.valueOf(rate.doubleValue()));
+        }
+        JsonNode ai = cfg.get("ai");
+        if (ai != null && !ai.isNull()) {
+            if (!(ai instanceof ObjectNode aiObj)) throw badConfig("AI 配置格式错误");
+            if (aiObj.has("api_key")) {
+                JsonNode k = aiObj.get("api_key");
+                if (!k.isTextual()) throw badConfig("API Key 格式错误");
+                if (k.textValue().length() > 512 || hasControl(k.textValue())) throw badConfig("API Key 包含非法字符");
+            }
+            if (aiObj.has("model")) {
+                JsonNode m = aiObj.get("model");
+                if (!m.isTextual()) throw badConfig("AI 模型格式错误");
+                String mv = m.textValue().trim();
+                if (!mv.isEmpty() && !"deepseek-chat".equals(mv) && !"deepseek-reasoner".equals(mv)) {
+                    throw badConfig("不支持的 AI 模型");
+                }
+                aiObj.put("model", mv);
+            }
+            // 防止旧/手工客户端通过 ai 提交服务地址覆盖硬编码端点
+            if (aiObj.has("base_url")) throw badConfig("AI 接口地址不允许由用户配置");
+        }
+        JsonNode vis = cfg.get("vision");
+        if (vis != null && !vis.isNull()) {
+            if (!(vis instanceof ObjectNode visObj)) throw badConfig("视觉模型配置格式错误");
+            Iterator<String> vn = visObj.fieldNames();
+            while (vn.hasNext()) {
+                String name = vn.next();
+                if (!java.util.List.of("base_url", "model", "api_key").contains(name)) {
+                    throw badConfig("视觉模型配置包含不允许的字段：" + name);
+                }
+            }
+            String baseUrl = visObj.path("base_url").asText("").trim();
+            String model = visObj.path("model").asText("").trim();
+            String key = visObj.path("api_key").asText("");
+            if (!baseUrl.isEmpty()) validateVisionBaseUrl(baseUrl);
+            if (baseUrl.length() > 500 || model.length() > 120 || key.length() > 512
+                    || hasControl(baseUrl) || hasControl(model) || hasControl(key)) {
+                throw badConfig("视觉模型配置包含非法字符或过长");
+            }
+            visObj.put("base_url", baseUrl);
+            visObj.put("model", model);
+        }
+    }
+
+    /** 视觉模型配置（用户高级设置）：接口地址 SSRF 校验 + 模型/Key 校验。 */
+    public record VisionConfig(String baseUrl, String model, String apiKey) {}
+
+    private static boolean visionHostAllowlisted(String host) {
+        String raw = System.getenv("SUPERSTAR_VISION_ALLOWED_HOSTS");
+        if (raw == null || raw.isBlank()) return false;
+        for (String s : raw.split(",")) {
+            if (s.trim().equalsIgnoreCase(host)) return true;
+        }
+        return false;
+    }
+
+    private static boolean isIpLiteral(String host) {
+        return host.contains(":") || host.matches("^\\d{1,3}(\\.\\d{1,3}){3}$");
+    }
+
+    private static void validateVisionBaseUrl(String url) {
+        if (hasControl(url) || url.length() > 500) throw badConfig("视觉模型 Base URL 不合法");
+        java.net.URI uri;
+        try { uri = new java.net.URI(url); }
+        catch (Exception e) { throw badConfig("视觉模型 Base URL 不是合法地址"); }
+        String scheme = uri.getScheme() == null ? "" : uri.getScheme().toLowerCase(java.util.Locale.ROOT);
+        String host = uri.getHost();
+        if (!("http".equals(scheme) || "https".equals(scheme)) || host == null || host.isBlank()
+                || uri.getRawUserInfo() != null) {
+            throw badConfig("视觉模型 Base URL 只允许公网 http(s) 地址");
+        }
+        host = host.toLowerCase(java.util.Locale.ROOT);
+        if (visionHostAllowlisted(host)) return;
+        if (host.equals("localhost") || host.endsWith(".localhost") || host.endsWith(".local")) {
+            throw badConfig("视觉模型 Base URL 不允许指向本机/内网地址（如确需本机 Ollama，请管理员设置 SUPERSTAR_VISION_ALLOWED_HOSTS）");
+        }
+        if (isIpLiteral(host)) {
+            try {
+                java.net.InetAddress addr = java.net.InetAddress.getByName(host);
+                if (addr.isAnyLocalAddress() || addr.isLoopbackAddress() || addr.isSiteLocalAddress()
+                        || addr.isLinkLocalAddress() || addr.isMulticastAddress()) {
+                    throw badConfig("视觉模型 Base URL 不允许指向本机/内网/元数据地址");
+                }
+            } catch (ResponseStatusException e) {
+                throw e;
+            } catch (Exception e) {
+                throw badConfig("视觉模型 Base URL 主机地址不合法");
+            }
+        }
+    }
+
+    /** 当前用户的视觉模型配置（解密后的明文，仅执行任务时内部使用）。 */
+    public VisionConfig currentVision(String account) {
+        JsonNode v = get(account).path("vision");
+        return new VisionConfig(v.path("base_url").asText("").trim(),
+                v.path("model").asText("").trim(), v.path("api_key").asText(""));
+    }
+
+    /** 保存用户的视觉模型配置：apiKey 留空则保留原有已保存 Key；Key 落库加密，绝不回读明文给前端。 */
+    public void saveVision(String account, String baseUrl, String model, String apiKey) {
+        VisionConfig old = currentVision(account);
+        String key = apiKey == null ? "" : apiKey.trim();
+        if (key.isEmpty()) key = old.apiKey();
+        if (key.isEmpty()) throw badConfig("请填写视觉模型 API Key");
+        String b = baseUrl == null ? "" : baseUrl.trim();
+        String m = model == null ? "" : model.trim();
+        if (b.isEmpty()) throw badConfig("请填写视觉模型 Base URL");
+        if (m.isEmpty()) throw badConfig("请填写视觉模型名称");
+        ObjectNode cfg = (ObjectNode) get(account);
+        ObjectNode v = cfg.has("vision") && cfg.get("vision").isObject() ? (ObjectNode) cfg.get("vision") : cfg.putObject("vision");
+        v.put("base_url", b);
+        v.put("model", m);
+        v.put("api_key", key);
+        save(account, cfg);
+    }
+
+    /** 清除用户视觉模型配置（高级设置里的停用/清空按钮）。 */
+    public void clearVision(String account) {
+        ObjectNode cfg = (ObjectNode) get(account);
+        cfg.remove("vision");
+        save(account, cfg);
     }
 
     /** 敏感键片段：命中就不允许出现在 adv 里（adv 是明文 JSON，进来就等于绕过加密）。 */
@@ -142,11 +360,25 @@ public class ConfigService {
         if (ai instanceof ObjectNode aiObj) {
             aiObj.put("api_key", SecretCipher.mask(plain));
         }
+        JsonNode vis = cfg.get("vision");
+        String visionKey = "";
+        String visionBase = "";
+        String visionModel = "";
+        if (vis instanceof ObjectNode visObj) {
+            visionKey = visObj.path("api_key").asText("");
+            visionBase = visObj.path("base_url").asText("");
+            visionModel = visObj.path("model").asText("");
+            visObj.put("api_key", SecretCipher.mask(visionKey));
+        }
         Map<String, Object> m = new HashMap<>();
         m.put("account", account == null ? "" : account);
         m.put("config", cfg);
         m.put("aiConfigured", !plain.isBlank());
         m.put("aiKeyMasked", SecretCipher.mask(plain));
+        m.put("visionConfigured", !visionKey.isBlank() && !visionBase.isBlank() && !visionModel.isBlank());
+        m.put("visionBaseUrl", visionBase);
+        m.put("visionModel", visionModel);
+        m.put("visionKeyMasked", SecretCipher.mask(visionKey));
         return m;
     }
 
@@ -178,12 +410,24 @@ public class ConfigService {
     private void upgradeToEncrypted(AppConfig stored, JsonNode plainCfg) {
         try {
             ObjectNode copy = ((ObjectNode) plainCfg).deepCopy();
+            boolean changed = false;
             JsonNode ai = copy.get("ai");
             if (ai instanceof ObjectNode aiObj) {
                 String plain = aiObj.path("api_key").asText("");
-                if (plain.isEmpty()) return;
-                aiObj.put("api_key", cipher.encrypt(plain));
+                if (!plain.isEmpty()) {
+                    aiObj.put("api_key", cipher.encrypt(plain));
+                    changed = true;
+                }
             }
+            JsonNode vis = copy.get("vision");
+            if (vis instanceof ObjectNode visObj) {
+                String plain = visObj.path("api_key").asText("");
+                if (!plain.isEmpty()) {
+                    visObj.put("api_key", cipher.encrypt(plain));
+                    changed = true;
+                }
+            }
+            if (!changed) return;
             stored.setContent(copy.toString());
             stored.setUpdatedAt(LocalDateTime.now());
             mapper.updateById(stored);
@@ -216,6 +460,16 @@ public class ConfigService {
                 if (!(parsed instanceof ObjectNode obj)) continue;
                 String before = obj.toString();
                 sanitizeAdv(obj);
+                // 旧脏数据里的非法值也一并清理（不阻断启动；新写入由 validateForUse 严格拒绝）
+                JsonNode advNode = obj.get("adv");
+                if (advNode instanceof ObjectNode advObj) {
+                    java.util.List<String> badKeys = new java.util.ArrayList<>();
+                    advObj.fields().forEachRemaining(e -> {
+                        try { SettingsSchema.normalizeValue(e.getKey(), e.getValue()); }
+                        catch (Exception ex) { badKeys.add(e.getKey()); }
+                    });
+                    for (String bk : badKeys) advObj.remove(bk);
+                }
                 String after = obj.toString();
                 if (!before.equals(after)) {
                     c.setContent(after);

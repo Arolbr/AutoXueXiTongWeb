@@ -54,7 +54,8 @@ public class AdminController {
 
     private AppUser admin(HttpServletRequest req) {
         AppUser u = (AppUser) req.getAttribute("appUser");
-        if (u == null || u.getIsAdmin() == null || u.getIsAdmin() != 1) {
+        if (u == null || u.getIsAdmin() == null || u.getIsAdmin() != 1
+                || !"admin".equals(req.getAttribute("authType"))) {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "需要管理员权限");
         }
         return u;
@@ -221,6 +222,7 @@ public class AdminController {
                     "该用户没配 AI Key，只能代开「视频 / 文档」；章节测验和作业需要他先配 Key");
         }
 
+        configService.validateForUse(cfg);
         String ini = iniBuilder.stripApiKey(iniBuilder.build(target.getCxUsername(), cfg, ""));
         Object t = taskService.create(target.getId(), target.getCxUsername(), ini, Integer.MAX_VALUE);
         configService.save(target.getCxUsername(), cfg);
@@ -265,13 +267,14 @@ public class AdminController {
     @PutMapping("/settings")
     public Map<String, Object> saveSettings(@RequestBody Map<String, String> body, HttpServletRequest req) {
         admin(req);
-        body.forEach((k, v) -> {
+        Map<String, String> normalized = settingsService.validateAdminUpdate(body);
+        normalized.forEach((k, v) -> {
             settingsService.put(k, v);
             if ("pool_size".equals(k)) {
                 try { taskService.setPoolSize(Integer.parseInt(v)); } catch (Exception ignored) { }
             }
         });
-        return Map.of("ok", true);
+        return Map.of("ok", true, "updated", normalized.size());
     }
 
     @GetMapping("/concurrency")

@@ -6,6 +6,8 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.superstar.web.ws.LoginSocket;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.io.BufferedReader;
 import java.io.BufferedWriter;
@@ -15,13 +17,18 @@ import java.nio.charset.StandardCharsets;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.security.MessageDigest;
 
 /** 异步登录：立刻返回 loginId，验证码与结果走 WebSocket 推送。 */
 @Service
 public class LoginService {
+    private static final Logger log = LoggerFactory.getLogger(LoginService.class);
 
     private final ObjectMapper json = new ObjectMapper();
     private final Map<String, Session> sessions = new ConcurrentHashMap<>();
+    /** 登录 WS 专用高熵短期票据：loginId 本身不再足以订阅登录事件流 */
+    private final Map<String, String> wsTickets = new ConcurrentHashMap<>();
+    private final Map<String, Long> wsTicketAt = new ConcurrentHashMap<>();
     private final LoginSocket socket;
 
     @Value("${superstar.python}")
@@ -58,6 +65,9 @@ public class LoginService {
         public volatile String lastRaw;
         /** 本次登录会话的短信发送时间，用于服务端限频（不信任前端倒计时） */
         public final java.util.ArrayDeque<Long> smsSends = new java.util.ArrayDeque<>();
+        /** 短信验证码服务端校验次数与最小间隔（L-05） */
+        public int smsVerifyAttempts = 0;
+        public long smsNextVerifyAt = 0;
     }
 
     private final java.util.concurrent.ScheduledExecutorService cleaner =
@@ -106,6 +116,14 @@ public class LoginService {
                 }
                 return false;
             });
+            wsTickets.entrySet().removeIf(e -> {
+                Long at = wsTicketAt.get(e.getKey());
+                boolean expired = at == null || now - at > 600_000L
+                        || (!sessions.containsKey(e.getKey()) && !finalResults.containsKey(e.getKey()));
+                if (expired) wsTicketAt.remove(e.getKey());
+                return expired;
+            });
+            try { socket.cleanupCache(); } catch (Exception ignored) {}
         }, 1, 1, java.util.concurrent.TimeUnit.MINUTES);
     }
 
@@ -137,6 +155,9 @@ public class LoginService {
 
     private String spawn(String method, Map<String, Object> command, String clientIp) throws Exception {
         String id = UUID.randomUUID().toString().replace("-", "");
+        String loginWsTicket = TokenHashService.newToken();
+        wsTickets.put(id, loginWsTicket);
+        wsTicketAt.put(id, System.currentTimeMillis());
         String ip = (clientIp == null || clientIp.isBlank()) ? "unknown" : clientIp.trim();
         // 相对路径一律按程序运行目录解析，并把子进程 stderr 并入 stdout，失败时能看见原因
         java.io.File base = new java.io.File(System.getProperty("user.dir"));
@@ -252,23 +273,30 @@ public class LoginService {
                     continue;
                 }
                 String type = node.path("type").asText("");
+                if (node.has("detail")) {
+                    log.warn("登录会话 {} 的失败详情（仅服务端日志，不返回客户端）: {}", id,
+                            node.path("detail").asText("").substring(0, Math.min(400, node.path("detail").asText("").length())));
+                }
+                JsonNode outbound = publicEvent(node);
                 if ("login".equals(type)) {
                     s.result = node;
-                    socket.broadcast(id, node.toString());
+                    socket.broadcast(id, outbound.toString());
                     return;
                 }
                 // captcha / sms_ready / sms / sms_verify / qr / qr_status 等交互事件全部转给前端
                 if (!"hello".equals(type) && !"log".equals(type)) {
-                    socket.broadcast(id, node.toString());
+                    socket.broadcast(id, outbound.toString());
                 }
             }
         } catch (Exception ignored) {
         } finally {
             if (s.result == null) {
                 ObjectNode err = json.createObjectNode();
-                err.put("ok", false).put("error", "登录进程异常退出"
-                        + (s.lastRaw == null || s.lastRaw.isBlank()
-                           ? "（无输出）" : "：" + s.lastRaw.substring(0, Math.min(300, s.lastRaw.length()))));
+                err.put("ok", false).put("error", "登录进程异常退出，请稍后重试");
+                if (s.lastRaw != null && !s.lastRaw.isBlank()) {
+                    log.warn("登录会话 {} 进程异常退出原始输出（仅服务端）: {}", id,
+                            s.lastRaw.substring(0, Math.min(400, s.lastRaw.length())));
+                }
                 s.result = err;
                 socket.broadcast(id, err.toString());
             }
@@ -343,6 +371,7 @@ public class LoginService {
     public void close(String id) {
         // 只关闭活会话/销毁进程；finalResults 重放缓存由 status 主动读取，10 分钟后自动清理。
         Session s = sessions.remove(id);
+        socket.forget(id);
         if (s != null) {
             try { s.proc.destroyForcibly(); } catch (Exception ignored) {}
         }
@@ -353,6 +382,65 @@ public class LoginService {
         finalResults.remove(id);
         finalAt.remove(id);
         finalMethods.remove(id);
+        wsTickets.remove(id);
+        wsTicketAt.remove(id);
+        socket.forget(id);
         close(id);
+    }
+
+    /** 下发给登录页的短期 WS 票据（仅内存保存、随会话/10 分钟 TTL 失效）。 */
+    public String wsTicket(String id) {
+        return wsTickets.get(id);
+    }
+
+    /** 登录 WS 握手校验：必须同时匹配 loginId 与高熵票据；常量时间比较。 */
+    public boolean validateLoginWs(String id, String ticket) {
+        if (id == null || id.isBlank() || ticket == null || ticket.isBlank()) return false;
+        String expected = wsTickets.get(id);
+        Long at = wsTicketAt.get(id);
+        if (expected == null || at == null || System.currentTimeMillis() - at > 600_000L
+                || (!sessions.containsKey(id) && !finalResults.containsKey(id))) return false;
+        return MessageDigest.isEqual(expected.getBytes(StandardCharsets.UTF_8), ticket.getBytes(StandardCharsets.UTF_8));
+    }
+
+    /** L-05：短信验证码校验服务端限次 + 最小间隔；超过 5 次直接销毁会话。 */
+    public void checkSmsVerifyAllowed(String id) {
+        Session s = sessions.get(id);
+        if (s == null || !"sms".equals(s.method)) {
+            throw new org.springframework.web.server.ResponseStatusException(
+                    org.springframework.http.HttpStatus.BAD_REQUEST, "登录会话不存在或已过期，请重新获取验证码");
+        }
+        long now = System.currentTimeMillis();
+        synchronized (s) {
+            if (s.smsVerifyAttempts >= 5) {
+                closeAndClear(id);
+                throw new org.springframework.web.server.ResponseStatusException(
+                        org.springframework.http.HttpStatus.TOO_MANY_REQUESTS, "验证码尝试次数过多，请重新获取验证码");
+            }
+            if (now < s.smsNextVerifyAt) {
+                throw new org.springframework.web.server.ResponseStatusException(
+                        org.springframework.http.HttpStatus.TOO_MANY_REQUESTS, "验证码校验过于频繁，请稍后再试");
+            }
+            s.smsVerifyAttempts++;
+            s.smsNextVerifyAt = now + 500;
+        }
+    }
+
+    private void closeAndClear(String id) {
+        finalResults.remove(id);
+        finalAt.remove(id);
+        finalMethods.remove(id);
+        wsTickets.remove(id);
+        wsTicketAt.remove(id);
+        socket.forget(id);
+        close(id);
+    }
+
+    /** 只向外发送安全字段：去掉 traceback/detail/cookies 等敏感或内部信息。 */
+    private JsonNode publicEvent(JsonNode node) {
+        if (!(node instanceof ObjectNode obj)) return node;
+        ObjectNode copy = obj.deepCopy();
+        copy.remove(java.util.List.of("detail", "traceback", "stack", "cookies"));
+        return copy;
     }
 }

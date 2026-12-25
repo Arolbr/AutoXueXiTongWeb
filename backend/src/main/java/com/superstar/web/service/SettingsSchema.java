@@ -1,7 +1,15 @@
 package com.superstar.web.service;
 
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.BooleanNode;
+import com.fasterxml.jackson.databind.node.DoubleNode;
+import com.fasterxml.jackson.databind.node.IntNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.springframework.stereotype.Component;
 
+import java.math.BigDecimal;
+import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -58,8 +66,8 @@ public class SettingsSchema {
             // 网络
             new Field("network.timeout", "network", "请求超时（秒）", "number", 20, null, ""),
             new Field("network.retries", "network", "请求重试次数", "number", 3, null, ""),
-            new Field("network.proxy", "network", "代理地址", "text", "", null,
-                    "留空 = 直连；形如 http://127.0.0.1:7890"),
+            // network.proxy 已从普通用户高级设置中移除：代理只允许服务端管理员通过
+            // SUPERSTAR_HTTP_PROXY 环境变量配置，避免普通用户把浏览器/请求流量导向任意代理。
             // 界面
             new Field("ui.background", "ui", "背景图", "select", "yppp",
                     new Object[]{"yppp", "none"},
@@ -89,4 +97,89 @@ public class SettingsSchema {
      */
     public static final java.util.Set<String> ALLOWED_KEYS =
             FIELDS.stream().map(Field::key).collect(java.util.stream.Collectors.toUnmodifiableSet());
+
+    private static final Map<String, Field> BY_KEY = FIELDS.stream()
+            .collect(java.util.stream.Collectors.toUnmodifiableMap(Field::key, f -> f));
+    private static final ObjectMapper JSON = new ObjectMapper();
+
+    private static IllegalArgumentException invalid(String key, String msg) {
+        return new IllegalArgumentException("高级设置 " + key + " 不合法：" + msg);
+    }
+
+    /** 严格校验并规范化一个白名单高级设置值；非法值直接拒绝，绝不拼进 ini。 */
+    public static JsonNode normalizeValue(String key, JsonNode raw) {
+        Field f = BY_KEY.get(key);
+        if (f == null) throw invalid(key, "不支持的配置项");
+        if (raw == null || raw.isNull()) throw invalid(key, "不能为空");
+        switch (f.type()) {
+            case "select" -> {
+                Object chosen = null;
+                for (Object opt : f.options() == null ? new Object[0] : f.options()) {
+                    if (opt instanceof Number && raw.isNumber()) {
+                        if (new BigDecimal(opt.toString()).compareTo(raw.decimalValue()) == 0) { chosen = opt; break; }
+                    } else if (!raw.isContainerNode() && opt.toString().equals(raw.asText())) {
+                        chosen = opt; break;
+                    }
+                }
+                if (chosen == null) throw invalid(key, "不在允许范围内");
+                return JSON.valueToTree(chosen);
+            }
+            case "bool" -> {
+                if (raw.isBoolean()) return BooleanNode.valueOf(raw.booleanValue());
+                if (raw.isTextual() && ("true".equalsIgnoreCase(raw.textValue()) || "false".equalsIgnoreCase(raw.textValue()))) {
+                    return BooleanNode.valueOf(Boolean.parseBoolean(raw.textValue()));
+                }
+                throw invalid(key, "必须是布尔值");
+            }
+            case "number" -> {
+                if (!raw.isNumber() && !raw.isTextual()) throw invalid(key, "必须是数字");
+                BigDecimal n;
+                try { n = new BigDecimal(raw.asText().trim()); }
+                catch (Exception e) { throw invalid(key, "必须是数字"); }
+                double[] range = switch (key) {
+                    case "video.idle_timeout" -> new double[]{10, 3600};
+                    case "homework.min_remaining_hours" -> new double[]{0, 720};
+                    case "task.course_delay_min" -> new double[]{0, 600};
+                    case "homework.min_score_ratio" -> new double[]{0, 1};
+                    case "ai.accuracy" -> new double[]{0.5, 0.95};
+                    case "ai.review_max_rounds" -> new double[]{1, 50};
+                    case "runtime.max_minutes_per_course" -> new double[]{0, 1440};
+                    case "network.timeout" -> new double[]{1, 300};
+                    case "network.retries" -> new double[]{0, 20};
+                    default -> new double[]{0, 1_000_000};
+                };
+                if (n.compareTo(BigDecimal.valueOf(range[0])) < 0 || n.compareTo(BigDecimal.valueOf(range[1])) > 0) {
+                    throw invalid(key, "超出允许范围 " + (long) range[0] + "~" + (long) range[1]);
+                }
+                boolean integralField = f.def() instanceof Integer || f.def() instanceof Long;
+                if (integralField) {
+                    if (n.stripTrailingZeros().scale() > 0) throw invalid(key, "必须是整数");
+                    try { return IntNode.valueOf(n.intValueExact()); }
+                    catch (ArithmeticException e) { throw invalid(key, "超出整数范围"); }
+                }
+                double d = n.doubleValue();
+                if (!Double.isFinite(d)) throw invalid(key, "必须是有限数字");
+                return DoubleNode.valueOf(d);
+            }
+            case "text" -> {
+                if (!raw.isTextual()) throw invalid(key, "必须是字符串");
+                String v = raw.textValue();
+                if (v.length() > 200 || v.chars().anyMatch(c -> c < 0x20 || c == 0x7f)) throw invalid(key, "包含非法字符或过长");
+                return JSON.valueToTree(v);
+            }
+            default -> throw invalid(key, "未知字段类型");
+        }
+    }
+
+    /** 校验并就地规范化 adv 中已通过白名单的键值（未知键由调用方先丢弃/迁移清理）。 */
+    public static void normalizeAdv(ObjectNode adv) {
+        Iterator<Map.Entry<String, JsonNode>> it = adv.fields();
+        Map<String, JsonNode> normalized = new LinkedHashMap<>();
+        while (it.hasNext()) {
+            Map.Entry<String, JsonNode> e = it.next();
+            if (!ALLOWED_KEYS.contains(e.getKey())) continue;
+            normalized.put(e.getKey(), normalizeValue(e.getKey(), e.getValue()));
+        }
+        for (Map.Entry<String, JsonNode> e : normalized.entrySet()) adv.set(e.getKey(), e.getValue());
+    }
 }

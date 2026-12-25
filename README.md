@@ -158,11 +158,11 @@ Windows 便携包启动脚本会自动检查环境并尝试用 `winget` 安装�
 
 ### 方式三：源码开发运行
 
-1. **准备数据库**：同方式二的第 1 步；也可以在 `backend/src/main/resources/application.yml` 里改连接信息，或用环境变量 `DB_USER` / `DB_PASSWORD` 覆盖。默认连接：
+1. **准备数据库**：同方式二的第 1 步；`backend/src/main/resources/application.yml` 不再提供默认数据库账号/口令，启动前**必须**通过环境变量 `DB_USER` / `DB_PASSWORD` 提供连接凭据（数据库地址仍可用 `spring.datasource.url` 覆盖）：
 
    ```yaml
    jdbc:mysql://127.0.0.1:3306/superstar?useSSL=false&serverTimezone=Asia/Shanghai&allowPublicKeyRetrieval=true&characterEncoding=UTF-8
-   # 默认账号 superstar / superstar
+   # 必须设置环境变量 DB_USER / DB_PASSWORD（无默认账号口令）
    ```
 
 2. **安装 Python 依赖**（仓库根目录）：
@@ -379,7 +379,7 @@ SuperStarWebService/
 A：`application.yml` 里的 `./python-core`、`./python-bridge/bridge.py` 是相对**启动时工作目录**解析的。要么从仓库根目录运行打包后的 jar（`java -jar backend\target\superstar-web-0.1.5.jar`），要么显式设置 `SUPERSTAR_HOME` 和 `SUPERSTAR_BRIDGE` 为绝对路径（或在 `backend` 目录用 `..\python-core` / `..\python-bridge\bridge.py`）。
 
 **Q：刷新课程是空的 / 502？**
-A：先在仓库根目录运行 `python python-core\tools\selftest.py`（或 `cd python-core && python tools/selftest.py`）检查 Python 核心依赖和配置，再登录后请求 `/api/courses/debug` 看桥接层返回的原始内容。
+A：先在仓库根目录运行 `python python-core\tools\selftest.py`（或 `cd python-core && python tools/selftest.py`）检查 Python 核心依赖和配置，再登录后查看任务详情日志或后端服务端日志定位桥接层错误（安全整改后公开的 `/api/courses/debug` 调试接口已下线）。
 
 **Q：任务一直「等待中」？**
 A：并发上限被占满了。管理员把全局「同时运行上限」调大，或在任务队列里把这条上移。
@@ -412,13 +412,52 @@ A：不能。本项目只支持 MySQL 8。
 ### 0.1.5 生产部署与安全配置
 
 - **外部主密钥（必须）**：生产启动设置 `SPRING_PROFILES_ACTIVE=prod`（或 `SUPERSTAR_ENV=production` / `SUPERSTAR_REQUIRE_EXTERNAL_SECRET=true`），通过 `SUPERSTAR_SECRET_KEY` 提供 Base64 编码的 32 字节主密钥（`openssl rand -base64 32` 生成并妥善保存，不提交 Git/日志）。缺失时生产启动直接失败，不再把主密钥写入业务库 `sys_secret`；开发环境未设置生产标记时保留原 sys_secret 方便初始化。密钥轮换可把旧密钥放 `SUPERSTAR_SECRET_KEY_PREVIOUS`（逗号分隔），系统会解密旧密文并在重新保存时用新密钥加密；验证旧数据可解密前不要删除旧密钥。升级前备份数据库与密钥。
-- **数据库账号**：生产 profile（`application-prod.yml`）必须由环境变量提供 `DB_USER` / `DB_PASSWORD`，不回退公开默认 `superstar/superstar`；MySQL 建议仅监听 `127.0.0.1` 或内网，不要公网开放 3306。
+- **数据库账号**：所有环境启动都必须由环境变量提供 `DB_USER` / `DB_PASSWORD`，`application.yml` 已移除默认 `superstar/superstar`（`application-prod.yml` 同样无默认）；请使用独立强密码账号并定期轮换，MySQL 建议仅监听 `127.0.0.1` 或内网，不要公网开放 3306。
 - **Token 存储**：数据库 `app_user.token / admin_token` 只保存 SHA-256 摘要；启动自动把旧明文 Token 原地转摘要，旧客户端无需重新登录。每次新登录生成新的 256 bit Token 并使旧摘要失效；管理员 Token 仅允许 `/api/admin/**` 与 `/api/ws/ticket`，用户 Token 不能访问管理端接口。不要把 Token 写入日志/URL。
 - **前端 Token / XSS**：保留 localStorage 兼容现有登录/ngrok；未使用 v-html/innerHTML/eval，长 Token 不进 URL（WebSocket 一次性 ticket），并已加 CSP 与基础安全响应头。未来若迁移 HttpOnly Cookie 需同步设计 CSRF 与 WS ticket。
 - **错误信息**：默认仅返回安全中文提示，5xx 不回显内部异常，完整堆栈只写服务端日志。
-- **版本/健康**：`/api/version` 查运行时版本（当前 `0.1.5`）；Admin「系统健康监控」首次通过 HTTP 拉取，之后由管理端 WebSocket 每约 3 秒实时推送（`{"type":"health","data":...}`），展示真实 JVM/磁盘/DB/Redis PING/任务/进程/WebSocket 各通道连接数/在线用户数（在线用户按 user+task 通道去重；WebSocket 与 Redis 均为实时采集）。
+- **版本/健康**：`/api/version` 现在需要登录 Token 才能访问，且只返回 `version/webVersion`（不再暴露组件名/Python 核心系列）；Admin「系统健康监控」首次通过 HTTP 拉取，之后由管理端 WebSocket 每约 3 秒实时推送（`{"type":"health","data":...}`），展示真实 JVM/磁盘/DB/Redis PING/任务/进程/WebSocket 各通道连接数/在线用户数（在线用户按 user+task 通道去重；WebSocket 与 Redis 均为实时采集）。
 - **自动化测试/发布**：`.github/workflows/ci.yml` 含 Java/Python/Vue/打包；`build-release.ps1` 不再跳过 Maven 测试。Python `tools/selftest.py` 依赖真实 config.ini/学习通 Cookie，CI 只运行 unittest 与语法检查并说明原因。
 - **迁移**：继续幂等启动迁移（`SchemaMigrator` + `QuotaService` + `TokenHashService`），暂未自动启用 Flyway；后续按“旧库基线识别 → V1 基线 → 逐版本迁移”实施，不重建现有库。
+
+### 2026-12-25 安全评估报告整改
+
+按安全评估报告（M-01/L-01~05/I-01~05）完成：
+
+- **M-01 配置注入**：`ConfigService` 对全部配置做严格校验与规范化，`SettingsSchema` 按类型/选项/范围校验高级设置值，拒绝换行/控制字符、未知/敏感键、非法 `courseIds`、非法 AI 模型/base_url；`network.proxy` 已从普通用户高级设置移除（仅服务端管理员通过 `SUPERSTAR_HTTP_PROXY` 配置，普通配置里的旧 proxy 不再生效，除非管理员显式设置 `SUPERSTAR_ALLOW_CONFIG_PROXY=1`）；`IniBuilder` 渲染前再次校验控制字符、节名/键名和值范围；Python `browser._resolve_chrome` 只接受可信 Chrome/Chromium/Edge 可执行文件名（注入的任意 exe 会被忽略）；`VisionCfg.usable` 增加公网地址校验（私有/环回/链路本地/元数据地址拒绝，管理员可用 `SUPERSTAR_VISION_ALLOWED_HOSTS` 显式白名单）。
+- **L-01**：`/api/version` 移出匿名白名单，仅登录后可访问且只返回最小版本字段。
+- **L-02**：登录失败响应不再返回 `detail` traceback/绝对路径；`LoginService.pump` 服务端记录原始详情但对外只发安全事件，异常退出提示改为通用文案；登录状态接口和 WebSocket 事件都过滤 `detail/traceback/stack/cookies`。
+- **L-03**：`/api/auth/login`、`/sms/start`、`/qr/start` 返回高熵 `wsTicket`；`/ws/login/{loginId}` 握手必须同时匹配 `loginId + wsTicket`（常量时间比较，10 分钟/会话 TTL），仅凭 loginId 无法订阅；`lastByRoom` 缓存增加 10 分钟 TTL、登录结束/取消清理并定时回收；登录 WS 不再广播或缓存 cookies。
+- **L-04**：`AuthInterceptor` 先拒绝分号/matrix 参数、编码斜杠/反斜杠/NUL、双斜杠/点段等歧义路径（400），再按解码规范化路径判断管理员前缀；管理员/配额/健康等 handler 额外强制 `authType=admin`。
+- **L-05**：短信 `verify` 服务端按会话限次（最多 5 次、最小间隔 500ms），超限销毁会话并要求重新获取验证码。
+- **I-01**：管理员 `PUT /api/admin/settings` 仅允许 7 个种子键，按 number/boolean/text 校验类型、范围、长度并拒绝换行/控制字符；先整体校验再写库。
+- **I-02**：`QuotaService.asInt` 严格整数解析：小数（如 1.9）、非数字字符串不再静默截断/回落默认值，直接 400。
+- **I-03**：移除公开的 `/api/courses/debug` 调试接口。
+- **I-04**：管理员登录模式 `mode=admin` 只在账号是配置的管理员账号（或既有管理员且未配置管理员账号）时签发 admin 类型令牌，普通用户不能领取 admin_token。
+- **I-05**：`application.yml` 已移除默认数据库账号/口令；仓库工作区内旧 `data/`、`backend/data/`（历史 Cookie、secret.key、人脸缓存）与 `backend/run*.out` 已移出源码树备份到 `R:\DeepSeekWorkspace\SuperStar\security_cleanup_backup_20261225\`（未删除，需评估旧 Cookie/密钥是否还需要后自行销毁；`dist\SuperStarWeb\data` 运行中数据未动）；若旧数据曾使用默认口令/旧 secret.key，请尽快轮换数据库密码并迁移旧加密数据。
+- **I-06（未升级，留作持续项）**：Spring Boot 3.3.5/Tomcat 10.1.31 等组件版本偏旧但未证实可利用 CVE，本次未贸然跨版本升级依赖；后续按官方维护版本安排升级与回归测试。
+
+### 图片题（带图/看图作答）说明
+
+- 文本 DeepSeek（deepseek-chat/deepseek-reasoner）只能处理文字，**不能识图**；本地 RapidOCR/ddddocr 只能把截图里的文字读出来，不能识别“图中是什么植物/结构/图表趋势”这类视觉语义。
+- Python Core 自带独立的视觉答题通道 `superstar/vision.py`（OpenAI 兼容 `/chat/completions`，多模态模型）；Web 版现在把识图 AI 配置放在**用户端「高级设置」页面**（每个用户独立保存，只影响自己的任务）：
+  - 登录后进入「高级设置」→「识图 AI（视觉模型）」卡片；
+  - 填写接口 Base URL（示例：`https://dashscope.aliyuncs.com/compatible-mode/v1`）、视觉模型名称（如 `qwen-vl-max`）、API Key，点击「保存识图 AI 配置」；
+  - API Key 加密保存在该用户账号配置中，前端只显示掩码；修改地址/模型时 Key 留空即保持不变；可随时点「清除识图配置」停用；
+  - 后端提供 `POST /api/ai/vision`（保存）与 `DELETE /api/ai/vision`（清除），执行任务时按任务所属用户回填 `[vision]`，不把 Key 写进保存的任务 ini 快照；不再使用服务端 `VISION_*` 环境变量。
+
+  - 其他示例：OpenAI 兼容视觉模型（如 `gpt-4o-mini` 等）或本地 Ollama 的 OpenAI 兼容视觉模型；实际模型名/网关路径以你使用的服务为准。
+  - 安全限制：视觉端点只允许公网 http(s) 主机，私有/环回/元数据地址默认拒绝（Java 保存时校验 + Python 请求前再校验）；如使用本机 Ollama 等，需要服务端管理员额外设置 `SUPERSTAR_VISION_ALLOWED_HOSTS=127.0.0.1`（逗号分隔白名单）。
+  - 配置后，题干/选项中出现 `[图片]`、`[图]`、`【图片】`、`[image]`，或 DOM 抓到真实 `<img>` 的题目会带本题截图交给视觉模型识别；纯文字题仍走原 DeepSeek 文本通道。
+  - **未配置视觉模型时**：图片题会被明确标记为「未配置图片识别接口，跳过」而不作答，不会拿文本模型硬猜图；作业里若空题预估得分低于阈值仍按原有逻辑阻止提交。
+  - 截图依赖 `[ai] ocr_enabled`（默认开启）；如果题目是纯图片且当前页面无法截图，则记为截图失败并跳过。
+
+### 联系管理员（群二维码 / 联系方式二维码）
+
+- 管理员端顶部新增 **「系统设置」** 标签页，内含「群二维码或联系方式二维码图片添加」上传项；支持 PNG / JPG / GIF / WEBP（单张 ≤ 3MB，按文件魔数校验，拒绝 SVG/HTML），上传后存入数据库 `app_contact_qr` 表，可随时替换或删除；
+- 普通用户登录后会自动弹出二维码窗口，显示「如果刷课中出现问题或无法解决的困难请扫码反馈」；关闭后可通过用户界面右下角的 **「联系管理员」** 浮动按钮再次打开（每次打开都会获取管理员最新上传的二维码）；
+- 管理员尚未上传二维码时不会弹空窗，点击右下角按钮会提示「管理员尚未设置群二维码或联系方式二维码」；
+- 相关接口：`GET /api/contact/qr`（登录用户读取）、`GET /api/admin/contact-qr`、`POST /api/admin/contact-qr`（multipart 字段 `file`）、`DELETE /api/admin/contact-qr`（后三者仅管理员 Token 可用）。
 
 上传到 GitHub 前已做处理：
 
@@ -430,9 +469,9 @@ A：不能。本项目只支持 MySQL 8。
 
 部署到公网时请额外注意：
 
-1. 改掉 `superstar / superstar` 这个默认数据库密码
+1. 使用独立强密码数据库账号并通过 `DB_USER` / `DB_PASSWORD` 环境变量注入，不要再使用旧的默认口令
 2. 不要把 8080 / 5173 / 便携包端口直接暴露公网，前面套一层反向代理 + HTTPS
-3. 所有 WebSocket 通道（任务 / 管理 / 用户）都只走一次性 ticket（30 秒、单次有效），链接里不会出现长期 token；跨域 Origin 使用白名单 `superstar.ws-allowed-origin-patterns`（环境变量 `SUPERSTAR_WS_ORIGINS`），同源连接自动允许
+3. 所有 WebSocket 通道都要求鉴权：任务 / 管理 / 用户通道走一次性 ticket（30 秒、单次有效），登录过程通道 `/ws/login/{loginId}` 必须携带启动接口返回的独立高熵 `wsTicket`；链接里不会出现长期用户 token；跨域 Origin 使用白名单 `superstar.ws-allowed-origin-patterns`（环境变量 `SUPERSTAR_WS_ORIGINS`），同源连接自动允许
 4. 管理员账号务必使用你自己的学习通号，不要把真实密码写进任何配置文件
 5. 如果对密钥隔离有更高要求，请设置并妥善保管 `superstar.secret-key`，不要把外部主密钥提交到仓库
 6. 未登录的登录接口会拉起 Python 子进程，已加单 IP 并发/频率限制与全局登录进程上限（`superstar.login-max-total`、`login-max-per-ip`、`login-rate-per-minute`）；短信发送有服务端限频

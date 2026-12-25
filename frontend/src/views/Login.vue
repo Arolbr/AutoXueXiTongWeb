@@ -177,7 +177,7 @@ async function submit() {
     const r = await api.login(username.value.trim(), password.value,
       admin.value ? "admin" : "user", deviceId());
     loginId = r.loginId;
-    close = connectLogin(loginId, onEvent);
+    close = connectLogin(loginId, r.wsTicket, onEvent);
     startPoll();
   } catch (e: any) {
     error.value = friendly(e.message);
@@ -203,7 +203,7 @@ async function startQr() {
     }
     qrLoginId = r.loginId;
     loginId = qrLoginId;
-    close = connectLogin(qrLoginId, onEvent);
+    close = connectLogin(qrLoginId, r.wsTicket, onEvent);
     startPoll();
   } catch (e: any) {
     if (myToken === qrToken) {
@@ -278,7 +278,7 @@ async function ensureSmsSession(): Promise<string> {
   smsPhoneBound = phone;
   smsReady = false;
   loginId = smsLoginId;
-  close = connectLogin(smsLoginId, onEvent);
+  close = connectLogin(smsLoginId, r.wsTicket, onEvent);
   startPoll();
   return smsLoginId;
 }

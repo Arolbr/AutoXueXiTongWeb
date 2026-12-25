@@ -19,6 +19,16 @@ const aiBusy = ref(false);
 const aiMsg = ref("");
 const aiMsgOk = ref(false);
 
+// ---- 识图 AI（视觉模型）配置：每个用户独立保存，仅用于带图片的题目 ----
+const visionConfigured = ref(false);
+const visionMasked = ref("");
+const visionBaseUrl = ref("");
+const visionModel = ref("");
+const visionKey = ref("");
+const visionBusy = ref(false);
+const visionMsg = ref("");
+const visionMsgOk = ref(false);
+
 async function loadAi() {
   try {
     const c: any = await api.config();
@@ -26,8 +36,64 @@ async function loadAi() {
     aiMasked.value = c.aiKeyMasked || c.config?.ai?.api_key || "";
     aiModel.value = c.config?.ai?.model || "deepseek-chat";
     savedAiModel.value = aiModel.value;
+    const v = c.config?.vision || {};
+    visionConfigured.value = !!c.visionConfigured;
+    visionBaseUrl.value = c.visionBaseUrl || v.base_url || "";
+    visionModel.value = c.visionModel || v.model || "";
+    visionMasked.value = c.visionKeyMasked || v.api_key || "";
   } catch (e: any) {
     aiMsg.value = e?.message || "读取 AI 配置失败";
+  }
+}
+
+async function saveVision() {
+  visionMsg.value = "";
+  visionMsgOk.value = false;
+  const baseUrl = visionBaseUrl.value.trim();
+  const model = visionModel.value.trim();
+  const key = visionKey.value.trim();
+  if (!baseUrl || !model) {
+    visionMsg.value = "请填写视觉模型 Base URL 和模型名称";
+    return;
+  }
+  if (!key && !visionConfigured.value) {
+    visionMsg.value = "请填写视觉模型 API Key";
+    return;
+  }
+  visionBusy.value = true;
+  try {
+    visionMsg.value = "保存中…";
+    const r = await api.aiVisionSave(baseUrl, model, key);
+    if (r.ok) {
+      visionKey.value = "";
+      visionMsg.value = "识图 AI 配置已保存（API Key 已加密，只对你自己的任务生效）";
+      visionMsgOk.value = true;
+      await loadAi();
+    } else {
+      visionMsg.value = r.error || "保存失败";
+    }
+  } catch (e: any) {
+    visionMsg.value = e?.message || "保存失败";
+  } finally {
+    visionBusy.value = false;
+  }
+}
+
+async function clearVision() {
+  if (!confirm("清除识图 AI 配置？清除后带图片的题目会被跳过，不再用视觉模型作答。")) return;
+  visionBusy.value = true;
+  visionMsg.value = "";
+  visionMsgOk.value = false;
+  try {
+    await api.aiVisionClear();
+    visionKey.value = "";
+    visionMsg.value = "识图 AI 配置已清除";
+    visionMsgOk.value = true;
+    await loadAi();
+  } catch (e: any) {
+    visionMsg.value = e?.message || "清除失败";
+  } finally {
+    visionBusy.value = false;
   }
 }
 
@@ -151,6 +217,46 @@ onMounted(async () => { await load(); await loadAi(); });
       <p class="help">只修改模型时 API Key 留空，直接点保存即可。</p>
     </div>
 
+    <div class="card ai-card vision-card">
+      <div class="ai-head">
+        <h3>识图 AI（视觉模型）</h3>
+        <span class="pill" :class="visionConfigured ? 'on' : 'off'">{{ visionConfigured ? "已配置" : "未配置" }}</span>
+      </div>
+      <p class="help ai-desc">
+        带图片的题目（例如「[图片] 图中的是什么植物?」、图表、结构式）不能交给纯文本 DeepSeek，需要单独配置一个支持图片输入的多模态视觉模型（OpenAI 兼容 /chat/completions 接口）。
+        配置后会连同本题截图交给视觉模型识别；不配置时图片题会跳过，不会瞎猜。
+      </p>
+      <div class="ai-grid">
+        <label class="ai-field grow">
+          <span>接口 Base URL</span>
+          <input v-model="visionBaseUrl" type="url" autocomplete="off"
+                 placeholder="https://dashscope.aliyuncs.com/compatible-mode/v1" />
+        </label>
+        <label class="ai-field">
+          <span>视觉模型名称</span>
+          <input v-model="visionModel" autocomplete="off" placeholder="例如 qwen-vl-max / gpt-4o-mini" />
+        </label>
+        <label class="ai-field grow">
+          <span>API Key</span>
+          <input v-model="visionKey" type="password" autocomplete="off"
+                 :placeholder="visionConfigured ? `当前已配置：${visionMasked}，留空则保持不变` : '视觉模型服务商的 API Key'" />
+        </label>
+      </div>
+      <div class="ai-foot">
+        <span class="ai-msg" :class="{ ok: visionMsgOk }">{{ visionMsg }}</span>
+        <span class="ai-actions">
+          <button v-if="visionConfigured" :disabled="visionBusy" @click="clearVision">清除识图配置</button>
+          <button class="primary" :disabled="visionBusy" @click="saveVision">
+            {{ visionBusy ? "保存中…" : "保存识图 AI 配置" }}
+          </button>
+        </span>
+      </div>
+      <p class="help">
+        模型必须支持图片输入（DeepSeek 文本模型不支持）；Base URL 只允许公网 http(s) 地址，私有/本机地址需要服务端管理员配置白名单。
+        API Key 会加密保存在你的账号配置中，只影响你自己的任务；只修改地址或模型时 Key 可留空。
+      </p>
+    </div>
+
     <h2>人脸核验（自动通过）</h2>
     <div class="card face-paused" aria-disabled="true">
       <div class="face-head">
@@ -234,6 +340,7 @@ onMounted(async () => { await load(); await loadAi(); });
 .ai-field.grow { flex: 1 1 280px; }
 .ai-field select, .ai-field input { width: 100%; }
 .ai-foot { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 12px 0 8px; flex-wrap: wrap; }
+.ai-actions { display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .ai-msg { font-size: 12px; color: #ffb4bd; }
 .ai-msg.ok { color: #7fd18b; }
 

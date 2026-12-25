@@ -1017,7 +1017,11 @@ class VideoPlayer:
                       "/snap/bin/chromium"]
 
         for c in cands:
-            if c and Path(c).exists():
+            name = Path(c).name.lower() if c else ""
+            trusted = name in {"chrome.exe", "chrome", "google-chrome", "google-chrome-stable",
+                               "chromium", "chromium-browser", "msedge.exe", "msedge",
+                               "google chrome", "microsoft edge"}
+            if c and trusted and Path(c).exists():
                 return c
         # 最后兜底：PATH 里找
         import shutil as _sh

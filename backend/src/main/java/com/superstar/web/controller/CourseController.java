@@ -18,12 +18,6 @@ public class CourseController {
         this.service = service;
     }
 
-    @GetMapping("/debug")
-    public List<String> debug(HttpServletRequest req) throws Exception {
-        AppUser u = (AppUser) req.getAttribute("appUser");
-        return service.debug(u);
-    }
-
     @GetMapping
     public List<Map<String, String>> list(HttpServletRequest req) throws Exception {
         AppUser u = (AppUser) req.getAttribute("appUser");

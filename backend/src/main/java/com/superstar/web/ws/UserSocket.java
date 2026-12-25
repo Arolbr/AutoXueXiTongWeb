@@ -85,6 +85,21 @@ public class UserSocket extends TextWebSocketHandler {
         }
     }
 
+    /** 广播给所有在线用户（如管理员上传/删除联系方式二维码后刷新状态）。 */
+    public void broadcastAll(String scope) {
+        String payload = "{\"type\":\"change\",\"scope\":\"" + scope + "\"}";
+        java.util.Set<WebSocketSession> sent = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
+        for (Set<WebSocketSession> set : sessions.values()) {
+            for (WebSocketSession s : set) {
+                if (!sent.add(s)) continue;
+                try {
+                    if (s.isOpen()) s.sendMessage(new TextMessage(payload));
+                } catch (Exception ignored) {
+                }
+            }
+        }
+    }
+
     public void banned(Long userId) {
         Set<WebSocketSession> set = sessions.remove(userId);
         if (set == null) return;

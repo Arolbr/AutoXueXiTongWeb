@@ -6,6 +6,7 @@ import org.springframework.stereotype.Service;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * 系统设置：全部存在 MySQL 的 sys_setting 表里。
@@ -15,6 +16,56 @@ import java.util.Map;
 public class SettingsService {
 
     public record Row(String key, String value, String label, String type) {}
+
+    private static final Set<String> ALLOWED_KEYS = Set.of(
+            "pool_size", "admin_account", "auto_retry_face", "auto_retry_delay",
+            "max_retry", "captcha_max_try", "redeem_system_enabled");
+
+    private static org.springframework.web.server.ResponseStatusException invalid(String key, String msg) {
+        return new org.springframework.web.server.ResponseStatusException(
+                org.springframework.http.HttpStatus.BAD_REQUEST, "系统设置 " + key + " 不合法：" + msg);
+    }
+
+    /**
+     * 管理员系统设置白名单 + 类型/范围校验（I-01）：
+     * 拒绝未知键、换行/控制字符、非法数字/布尔值，所有键先整体校验通过再写库。
+     */
+    public Map<String, String> validateAdminUpdate(Map<String, String> body) {
+        if (body == null || body.isEmpty()) throw invalid("body", "不能为空");
+        Map<String, String> out = new LinkedHashMap<>();
+        for (Map.Entry<String, String> e : body.entrySet()) {
+            String k = e.getKey();
+            if (k == null || !ALLOWED_KEYS.contains(k)) throw invalid(String.valueOf(k), "不支持的设置项");
+            String raw = e.getValue() == null ? "" : e.getValue().trim();
+            if (k.equals("admin_account")) {
+                if (raw.length() > 64 || raw.chars().anyMatch(c -> c < 0x20 || c == 0x7f)) throw invalid(k, "包含非法字符或过长");
+                out.put(k, raw);
+                continue;
+            }
+            if ("redeem_system_enabled".equals(k)) {
+                String low = raw.toLowerCase(java.util.Locale.ROOT);
+                if ("1".equals(low) || "true".equals(low)) out.put(k, "1");
+                else if ("0".equals(low) || "false".equals(low)) out.put(k, "0");
+                else throw invalid(k, "只能是 0/1 或 true/false");
+                continue;
+            }
+            if (!raw.matches("^\\d{1,6}$")) throw invalid(k, "必须是非负整数");
+            int n;
+            try { n = Integer.parseInt(raw); } catch (Exception ex) { throw invalid(k, "超出范围"); }
+            int min, max;
+            switch (k) {
+                case "pool_size" -> { min = 1; max = 32; }
+                case "auto_retry_face" -> { min = 0; max = 10; }
+                case "auto_retry_delay" -> { min = 0; max = 3600; }
+                case "max_retry" -> { min = 0; max = 10; }
+                case "captcha_max_try" -> { min = 1; max = 20; }
+                default -> { min = 0; max = 0; }
+            }
+            if (n < min || n > max) throw invalid(k, "超出允许范围 " + min + "~" + max);
+            out.put(k, String.valueOf(n));
+        }
+        return out;
+    }
 
     private final JdbcTemplate jdbc;
 

@@ -32,6 +32,9 @@ TYPE_CN = {
     "unknown": "题目",
 }
 
+# 题目正文/选项里可能把内嵌图片渲染成占位文字（DOM 抓不到 <img>），这类题也要交给视觉通道
+_IMG_PLACEHOLDER = re.compile(r"\[\s*(?:图片|图|image|img)\s*\]|【\s*(?:图片|图)\s*】", re.I)
+
 
 @dataclass
 class Question:
@@ -46,7 +49,11 @@ class Question:
 
     @property
     def has_image(self) -> bool:
-        return bool(self.images)
+        if self.images:
+            return True
+        if _IMG_PLACEHOLDER.search(self.stem or ""):
+            return True
+        return any(_IMG_PLACEHOLDER.search(str(text or "")) for _, text in self.options)
 
     def cache_key(self) -> str:
         payload = json.dumps(

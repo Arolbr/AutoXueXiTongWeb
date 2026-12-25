@@ -36,7 +36,7 @@ public class QuotaController {
 
     private AppUser admin(HttpServletRequest req) {
         AppUser u = user(req);
-        if (u.getIsAdmin() == null || u.getIsAdmin() != 1) {
+        if (u.getIsAdmin() == null || u.getIsAdmin() != 1 || !"admin".equals(req.getAttribute("authType"))) {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "需要管理员权限");
         }
         return u;

@@ -422,7 +422,7 @@ watch(activeChannel, () => {
 </template>
 
 <style scoped>
-.task-detail { display: flex; flex-direction: column; gap: 16px; }
+.task-detail { display: flex; flex-direction: column; gap: 16px; width: 100%; max-width: 100%; min-width: 0; box-sizing: border-box; }
 
 /* ------------------------------------------------------------ 任务头部 ---- */
 .task-head {
@@ -547,7 +547,7 @@ watch(activeChannel, () => {
   color: var(--lv); background: var(--lv-bg); border: 1px solid var(--lv-bd);
 }
 .log-time { color: #63758f; font-size: 11px; font-variant-numeric: tabular-nums; white-space: nowrap; }
-.log-msg { color: var(--lv); font-size: 12px; line-height: 1.65; white-space: pre-wrap; word-break: break-word; min-width: 0; }
+.log-msg { color: var(--lv); font-size: 12px; line-height: 1.65; white-space: pre-wrap; word-break: break-word; overflow-wrap: anywhere; min-width: 0; }
 .log-row.lv-fatal { background: linear-gradient(90deg, rgba(255,92,108,.09), transparent 65%); }
 .log-row.lv-fatal .log-msg { font-weight: 600; }
 .log-row.lv-error { background: linear-gradient(90deg, rgba(255,155,66,.055), transparent 65%); }
@@ -588,32 +588,38 @@ watch(activeChannel, () => {
   .lanes { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 @media (max-width: 720px) {
-  .task-head { padding: 12px 14px; gap: 10px; height: 116px; min-height: 116px; flex-wrap: nowrap; }
-  .task-title { font-size: 18px; line-height: 26px; margin: 4px 0 6px; flex-wrap: nowrap; white-space: nowrap; }
-  .task-actions { margin-left: auto; gap: 6px; }
-  .backBtn, .stopBtn { padding: 6px 9px; font-size: 11.5px; }
-  .queueTag { max-width: 150px; }
-  .log-panel { padding: 12px; border-radius: 14px; }
-  .log-head { margin-bottom: 10px; }
-  .log-legend { gap: 8px; font-size: 10px; }
-  .channel-tabs { margin-bottom: 8px; }
-  .channel-tab { padding: 0 10px; height: 32px; font-size: 11.5px; }
-  .log-scroll { height: 300px; min-height: 300px; max-height: 300px; }
-  .log-alert-slot { height: 58px; }
-  .log-alert { font-size: 11.5px; padding: 5px 10px; align-items: flex-start; }
+  .task-head { padding: 12px; gap: 8px; height: auto; min-height: 0; flex-wrap: wrap; align-items: stretch; overflow: visible; }
+  .task-heading { width: 100%; height: auto; overflow: visible; }
+  .task-title { font-size: 17px; line-height: 24px; margin: 4px 0 6px; flex-wrap: wrap; white-space: normal; gap: 6px 8px; word-break: break-word; }
+  .task-meta { flex-wrap: wrap; height: auto; min-height: 24px; overflow: visible; row-gap: 6px; }
+  .ws-pill, .queueTag { max-width: 100%; }
+  .task-actions { margin-left: 0; width: 100%; gap: 8px; justify-content: flex-start; flex-wrap: wrap; }
+  .backBtn, .stopBtn { padding: 6px 10px; font-size: 12px; }
+  .log-panel { padding: 11px; border-radius: 14px; width: 100%; max-width: 100%; min-width: 0; }
+  .log-head { height: auto; min-height: 28px; margin-bottom: 10px; flex-wrap: wrap; overflow: visible; gap: 6px 10px; }
+  .log-title { flex-wrap: wrap; min-width: 0; }
+  .log-legend { gap: 8px; font-size: 10px; flex-wrap: wrap; }
+  .channel-tabs { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; height: auto; margin-bottom: 8px; overflow: visible; }
+  .channel-tab { width: 100%; min-width: 0; padding: 0 6px; height: 34px; font-size: 11.5px; justify-content: center; white-space: normal; text-align: center; }
+  .log-wrap { width: 100%; max-width: 100%; min-width: 0; }
+  .log-scroll { width: 100%; max-width: 100%; height: 300px; min-height: 300px; max-height: 300px; overflow-x: hidden; }
+  .log-alert-slot { height: auto; min-height: 42px; }
+  .log-alert { height: auto; min-height: 100%; font-size: 11.5px; padding: 8px 10px; align-items: flex-start; overflow: visible; overflow-wrap: anywhere; }
   .log-alert-icon { margin-top: 1px; }
-  .log-row { grid-template-columns: 52px minmax(0, 1fr); gap: 4px 8px; padding: 7px 9px 7px 8px; margin: 1px 4px; }
+  .log-row { grid-template-columns: 52px minmax(0, 1fr); gap: 4px 8px; padding: 7px 8px 7px 7px; margin: 1px 3px; max-width: calc(100% - 6px); box-sizing: border-box; }
   .log-row .log-time { grid-column: 2; grid-row: 1; font-size: 10.5px; }
-  .log-row .log-msg { grid-column: 1 / -1; font-size: 12px; }
-  .modal .box { min-width: 0; width: 100%; max-width: 430px; }
+  .log-row .log-msg { grid-column: 1 / -1; font-size: 12px; overflow-wrap: anywhere; word-break: break-word; }
+  .notice { overflow-wrap: anywhere; }
+  .modal { padding: 10px; }
+  .modal .box { min-width: 0; width: 100%; max-width: calc(100vw - 20px); max-height: 88dvh; box-sizing: border-box; overflow-wrap: anywhere; }
   .modal img { max-width: 100%; }
   .row { flex-wrap: wrap; gap: 8px; }
   .row input { flex: 1 1 150px; }
   .row button { flex: 1 1 auto; }
+  .manual .m-title, .manual .m-meta, .manual .m-reason { overflow-wrap: anywhere; word-break: break-word; }
 }
 @media (max-width: 560px) {
   .lanes { grid-template-columns: 1fr; }
   .log-scroll { height: 260px; min-height: 260px; max-height: 260px; }
-  .log-legend { display: none; }
 }
 </style>

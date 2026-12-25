@@ -8,7 +8,7 @@ import org.springframework.web.bind.annotation.RestController;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
-/** 运行时版本信息：Web/后端版本统一来自构建版本 0.1.5；Python Core 版本仍以 Kanade 核心版本为准。 */
+/** 运行时版本信息：需登录后访问；只返回最小必要的 Web 版本号，不暴露内部组件/依赖信息。 */
 @RestController
 @RequestMapping("/api")
 public class VersionController {
@@ -18,10 +18,8 @@ public class VersionController {
     @GetMapping("/version")
     public Map<String, Object> version() {
         Map<String, Object> m = new LinkedHashMap<>();
-        m.put("name", "SuperStarWebService / AutoXueXiTongWeb");
         m.put("version", appVersion);
         m.put("webVersion", appVersion);
-        m.put("pythonCoreSeries", "Kanade-2.11");
         return m;
     }
 }

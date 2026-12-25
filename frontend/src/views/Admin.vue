@@ -5,6 +5,7 @@ import { statusClass, statusText } from "../status";
 import TaskDetail from "./TaskDetail.vue";
 import ProxyPanel from "../components/ProxyPanel.vue";
 import QuotaAdmin from "./QuotaAdmin.vue";
+import ContactAdmin from "./ContactAdmin.vue";
 import { connectAdmin, type WsState } from "../ws";
 
 const users = ref<any[]>([]);
@@ -45,7 +46,7 @@ function sumQuota(type: string) {
     .reduce((s: number, g: any) => s + Number(g.availableQuota || 0), 0);
 }
 const page = ref(1);
-const adminTab = ref<"main" | "quota">("main");
+const adminTab = ref<"main" | "quota" | "settings">("main");
 const health = ref<any>(null);
 async function loadHealth() {
   try { health.value = await api.adminHealth(); } catch { /* 健康面板失败不影响主功能 */ }
@@ -355,9 +356,13 @@ onBeforeUnmount(() => {
     <div class="admin-tabs">
       <button :class="{ primary: adminTab === 'main' }" @click="adminTab = 'main'">运行管理</button>
       <button :class="{ primary: adminTab === 'quota' }" @click="adminTab = 'quota'">卡密与额度管理</button>
+      <button :class="{ primary: adminTab === 'settings' }" @click="adminTab = 'settings'">系统设置</button>
     </div>
     <section v-if="adminTab === 'quota'">
       <QuotaAdmin />
+    </section>
+    <section v-else-if="adminTab === 'settings'">
+      <ContactAdmin />
     </section>
     <section v-else>
     <div class="wsbar">

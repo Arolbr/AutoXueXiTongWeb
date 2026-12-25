@@ -153,9 +153,9 @@ function connectCore(opts: CoreOpts): () => void {
 }
 
 /** 登录过程中的短连接：不需要重连（登录会话由轮询兜底）。 */
-export function connectLogin(loginId: string, onEvent: (e: any) => void): () => void {
+export function connectLogin(loginId: string, wsTicket: string, onEvent: (e: any) => void): () => void {
   const proto = location.protocol === "https:" ? "wss" : "ws";
-  const ws = new WebSocket(`${proto}://${location.host}/ws/login/${loginId}`);
+  const ws = new WebSocket(`${proto}://${location.host}/ws/login/${encodeURIComponent(loginId)}?ticket=${encodeURIComponent(wsTicket || "")}`);
   ws.onmessage = (e) => { try { onEvent(JSON.parse(e.data)); } catch { /* ignore */ } };
   return () => ws.close();
 }

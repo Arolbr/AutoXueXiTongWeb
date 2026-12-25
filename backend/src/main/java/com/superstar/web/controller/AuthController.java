@@ -55,7 +55,7 @@ public class AuthController {
                     org.springframework.http.HttpStatus.FORBIDDEN, "该账号已被管理员封禁");
         }
         String id = loginService.start(username, body.getOrDefault("password", ""), clientIp());
-        return Map.of("loginId", id);
+        return Map.of("loginId", id, "wsTicket", loginService.wsTicket(id));
     }
 
     @PostMapping("/captcha")
@@ -82,7 +82,8 @@ public class AuthController {
             throw new org.springframework.web.server.ResponseStatusException(
                     org.springframework.http.HttpStatus.FORBIDDEN, "该账号已被管理员封禁");
         }
-        return Map.of("loginId", loginService.startSms(phone, clientIp()));
+        String id = loginService.startSms(phone, clientIp());
+        return Map.of("loginId", id, "wsTicket", loginService.wsTicket(id));
     }
 
     @PostMapping("/sms/send")
@@ -103,6 +104,8 @@ public class AuthController {
             throw new org.springframework.web.server.ResponseStatusException(
                     org.springframework.http.HttpStatus.BAD_REQUEST, "登录会话不存在，请重新获取验证码");
         }
+        // 服务端短信验证码尝试限制（按会话最多 5 次、最小间隔 500ms，超限销毁会话）
+        loginService.checkSmsVerifyAllowed(id);
         return Map.of("ok", loginService.verifySms(id, body.getOrDefault("code", "")));
     }
 
@@ -113,7 +116,8 @@ public class AuthController {
             throw new org.springframework.web.server.ResponseStatusException(
                     org.springframework.http.HttpStatus.FORBIDDEN, "管理员登录仅支持账号密码");
         }
-        return Map.of("loginId", loginService.startQr(clientIp()));
+        String id = loginService.startQr(clientIp());
+        return Map.of("loginId", id, "wsTicket", loginService.wsTicket(id));
     }
 
     @PostMapping("/cancel")
@@ -132,6 +136,10 @@ public class AuthController {
             return json.createObjectNode().put("ok", false).put("error", "管理员登录仅支持账号密码");
         }
         JsonNode res = loginService.status(id);
+        if (!res.path("ok").asBoolean(false)) {
+            // 失败/等待中的响应同样做脱敏：绝不把 Python traceback/detail、内部路径或 cookies 返回给浏览器
+            return publicCopy(res);
+        }
         if (res.path("ok").asBoolean(false)) {
             // 扫码登录拿到的是 Chaoxing uid，没有手机号：优先按已有账号的 cx_uid 找回 cx_username
             String uname = res.path("username").asText("").trim();
@@ -148,12 +156,26 @@ public class AuthController {
                     ((ObjectNode) res).put("username", uname);
                 }
             }
+            AppUser existing = null;
             if (!uname.isBlank()) {
-                AppUser existing = userMapper.selectOne(
+                existing = userMapper.selectOne(
                         new QueryWrapper<AppUser>().eq("cx_username", uname).last("limit 1"));
                 if (existing != null && existing.getBanned() != null && existing.getBanned() == 1) {
                     loginService.close(id);
                     return json.createObjectNode().put("ok", false).put("error", "该账号已被管理员封禁");
+                }
+            }
+            if ("admin".equals(mode)) {
+                String dbAdmin = settingsService.get("admin_account", "");
+                String effectiveAdmin = dbAdmin != null && !dbAdmin.isBlank()
+                        ? dbAdmin.trim()
+                        : (adminAccount == null ? "" : adminAccount.trim());
+                boolean adminAllowed = !uname.isBlank() && (!effectiveAdmin.isBlank()
+                        ? effectiveAdmin.equals(uname)
+                        : (existing != null && existing.getIsAdmin() != null && existing.getIsAdmin() == 1));
+                if (!adminAllowed) {
+                    loginService.close(id);
+                    return json.createObjectNode().put("ok", false).put("error", "仅管理员账号可使用管理端登录");
                 }
             }
             // 登录结果重放：第一次 status 已生成 token 并写入缓存，重复查询直接返回同一个 token，避免再次轮换
@@ -162,6 +184,8 @@ public class AuthController {
             }
             String token = upsert(res, "admin".equals(mode), resolveDeviceKey(body.get("device")));
             ((ObjectNode) res).put("token", token);
+            // cookies 已由 upsert 加密写入账号；不回传给浏览器，同时去掉任何内部调试字段
+            ((ObjectNode) res).remove(java.util.List.of("cookies", "detail", "traceback", "stack"));
             loginService.remember(id, res, method);   // 先记结果和登录方式，再关会话：前端重复查询不会 404
             loginService.close(id);
         }
@@ -231,5 +255,14 @@ public class AuthController {
         u.setLastLoginAt(LocalDateTime.now());
         if (u.getId() == null) userMapper.insert(u); else userMapper.updateById(u);
         return fresh;
+    }
+
+    private JsonNode publicCopy(JsonNode node) {
+        if (node instanceof ObjectNode obj) {
+            ObjectNode copy = obj.deepCopy();
+            copy.remove(java.util.List.of("detail", "traceback", "stack", "cookies"));
+            return copy;
+        }
+        return node;
     }
 }

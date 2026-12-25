@@ -624,4 +624,17 @@ class QuotaServiceTest {
         assertTrue(((List<Map<String, Object>>) quota.me(2).get("ledger")).stream().noneMatch(x -> ((Number) x.get("id")).longValue() == ledgerId));
         assertTrue(jdbc.queryForObject("SELECT COUNT(*) FROM user_quota_ledger WHERE id=?", Integer.class, ledgerId) == 1, "隐藏不物理删除流水");
     }
+
+    @Test
+    void rejectsFractionalAndNonNumericQuotaInputs() {
+        enable();
+        assertThrows(ResponseStatusException.class, () -> quota.adminGrant(1, 2,
+                Map.of("quotaType", "GENERAL", "amount", 1.9, "reason", "fractional-test")));
+        assertThrows(ResponseStatusException.class, () -> quota.adminGrant(1, 2,
+                Map.of("quotaType", "GENERAL", "amount", "abc", "reason", "nonnumeric-test")));
+        assertThrows(ResponseStatusException.class, () -> quota.setTaskLimits(1, 2,
+                Map.of("windowHours", 24, "maxLaunches", "abc", "maxCourses", 2)));
+        assertThrows(ResponseStatusException.class, () -> quota.setTaskLimits(1, 2,
+                Map.of("windowHours", 24, "maxLaunches", 1.5, "maxCourses", 2)));
+    }
 }

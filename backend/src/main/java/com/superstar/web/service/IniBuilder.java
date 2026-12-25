@@ -19,6 +19,8 @@ import java.util.Map;
 @Component
 public class IniBuilder {
 
+    // 视觉模型配置来自用户「高级设置」中保存的加密配置，执行任务时回填到 [vision]，不把 Key 写进保存的任务 ini。
+
     public String build(String username, JsonNode cfg, String cookieFile) {
         JsonNode adv = cfg.path("adv");
         Map<String, LinkedHashMap<String, String>> sections = new LinkedHashMap<>();
@@ -52,7 +54,9 @@ public class IniBuilder {
         aiSec.put("enabled", String.valueOf(!key.isBlank()));
         aiSec.put("provider", "deepseek");
         aiSec.put("base_url", "https://api.deepseek.com");
-        aiSec.put("model", ai.path("model").asText("deepseek-chat"));
+        String aiModel = ai.path("model").asText("deepseek-chat").trim();
+        if (!"deepseek-chat".equals(aiModel) && !"deepseek-reasoner".equals(aiModel)) aiModel = "deepseek-chat";
+        aiSec.put("model", aiModel);
         aiSec.put("api_key", key);
         aiSec.put("accuracy", "0.85");
         aiSec.put("verify_rounds", "2");
@@ -60,9 +64,12 @@ public class IniBuilder {
 
         // [video]
         LinkedHashMap<String, String> video = section(sections, "video");
-        String engine = adv.path("video.engine").asText("auto");
+        String engineRaw = adv.path("video.engine").asText("auto").trim().toLowerCase(java.util.Locale.ROOT);
+        String engine = ("auto".equals(engineRaw) || "api".equals(engineRaw) || "browser".equals(engineRaw)) ? engineRaw : "auto";
         double rate = adv.path("video.playback_rate").asDouble(
                 cfg.path("playback_rate").asDouble(2.0));
+        if (!Double.isFinite(rate)) rate = 2.0;
+        rate = Math.max(0.25, Math.min(8.0, rate));
         if ("api".equalsIgnoreCase(engine)) {
             // 接口模式锁死 1.0x：服务端按真实时间校验进度增量，倍速会被判异常
             rate = 1.0;
@@ -107,8 +114,22 @@ public class IniBuilder {
 
         StringBuilder sb = new StringBuilder();
         for (Map.Entry<String, LinkedHashMap<String, String>> e : sections.entrySet()) {
-            sb.append('[').append(e.getKey()).append("]\n");
+            String secName = e.getKey();
+            String secValue = e.getValue().get("username");
+            String cookieValue = e.getValue().get("cookie_file");
+            for (String s : java.util.List.of(secName, secValue == null ? "" : secValue, cookieValue == null ? "" : cookieValue)) {
+                if (!s.chars().allMatch(c -> c >= 0x20 && c != 0x7f)) {
+                    throw new IllegalArgumentException("配置包含非法控制字符");
+                }
+            }
+            if (!secName.matches("[a-z][a-z0-9_]*")) throw new IllegalArgumentException("配置节名不合法");
+            sb.append('[').append(secName).append("]\n");
             for (Map.Entry<String, String> kv : e.getValue().entrySet()) {
+                if (!kv.getKey().matches("[a-z][a-z0-9_]*")) throw new IllegalArgumentException("配置键名不合法");
+                String val = kv.getValue() == null ? "" : kv.getValue();
+                if (!val.chars().allMatch(c -> c >= 0x20 && c != 0x7f)) {
+                    throw new IllegalArgumentException("配置值包含非法字符");
+                }
                 sb.append(kv.getKey()).append(" = ").append(kv.getValue()).append('\n');
             }
             sb.append('\n');
@@ -127,6 +148,26 @@ public class IniBuilder {
 
     private static final java.util.regex.Pattern TASK_SECTION =
             java.util.regex.Pattern.compile("(?ms)^\\[task]\\s*$.*?(?=^\\[|\\z)");
+    private static final java.util.regex.Pattern VISION_SECTION =
+            java.util.regex.Pattern.compile("(?ms)^\\[vision]\\s*$.*?(?=^\\[|\\z)");
+
+    /**
+     * 执行前注入服务端视觉模型配置（OpenAI 兼容 /chat/completions 视觉接口）。
+     * 未配置时原样返回，Python 端会跳过图片题而不是让文本模型猜图。
+     */
+    public String injectVision(String ini, String baseUrl, String model, String apiKey) {
+        String base = baseUrl == null ? "" : baseUrl.trim();
+        String m = model == null ? "" : model.trim();
+        String key = apiKey == null ? "" : apiKey.trim();
+        if (base.isEmpty() || m.isEmpty() || key.isEmpty()) return ini;
+        for (String v : java.util.List.of(base, m, key)) {
+            if (!v.chars().allMatch(c -> c >= 0x20 && c != 0x7f)) throw new IllegalArgumentException("视觉模型配置包含非法控制字符");
+        }
+        String out = setSectionValue(ini == null ? "" : ini, VISION_SECTION, "base_url", base);
+        out = setSectionValue(out, VISION_SECTION, "model", m);
+        out = setSectionValue(out, VISION_SECTION, "api_key", key);
+        return out;
+    }
 
     /** 落库前抹掉 Key：库里只留 `api_key =`，跑任务时再回填（见 injectAiKey）。 */
     public String stripApiKey(String ini) {
@@ -157,7 +198,8 @@ public class IniBuilder {
         if (!m.find()) {
             if (value.isEmpty()) return ini;
             String lead = (ini.isEmpty() || ini.endsWith("\n")) ? "" : "\n";
-            return ini + lead + "[?]\n".replace("?", section == TASK_SECTION ? "task" : "ai")
+            String secName = section == TASK_SECTION ? "task" : (section == VISION_SECTION ? "vision" : "ai");
+            return ini + lead + "[?]\n".replace("?", secName)
                     + rendered + "\n";
         }
         String block = m.group();

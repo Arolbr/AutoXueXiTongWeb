@@ -17,8 +17,9 @@ spring:
   datasource:
     url: jdbc:mysql://127.0.0.1:3306/superstar?useSSL=false&serverTimezone=Asia/Shanghai&allowPublicKeyRetrieval=true&characterEncoding=UTF-8
     driver-class-name: com.mysql.cj.jdbc.Driver
-    username: ${DB_USER:superstar}
-    password: ${DB_PASSWORD:superstar}
+    # 安全加固：不再硬编码默认数据库账号/口令；启动前必须通过环境变量提供（见 README 部署章节）
+    username: ${DB_USER}
+    password: ${DB_PASSWORD}
   data:
     redis:
       host: ${REDIS_HOST:127.0.0.1}

@@ -1050,6 +1050,19 @@ public class TaskService {
             String cfg = task.getConfigText() == null ? "" : task.getConfigText();
             // 库里存的是脱敏 ini（api_key 为空），真正执行前用当前账号的 Key 回填
             cfg = iniBuilder.injectAiKey(cfg, keyFor(task.getUserId()));
+            // 图片题：回填当前用户自己在「高级设置」保存的识图 AI 配置（Key 加密存库，不写入任务 ini 快照）；
+            // 未配置时 Python 端跳过图片题，不会拿文本 DeepSeek 硬猜图。
+            try {
+                if (task.getUserId() != null) {
+                    com.superstar.web.entity.AppUser vu = userMapperRef.selectById(task.getUserId());
+                    if (vu != null) {
+                        var vc = configService.currentVision(vu.getCxUsername());
+                        cfg = iniBuilder.injectVision(cfg, vc.baseUrl(), vc.model(), vc.apiKey());
+                    }
+                }
+            } catch (Exception e) {
+                log.warn("回填视觉模型配置失败（图片题将跳过）: {}", e.toString());
+            }
             // 开跑前按最新封禁过滤：续跑 / 自动重试 / 旧配置快照都遵守
             cfg = iniBuilder.applyBans(cfg, banFlagsOf(task.getUserId()));
             try {

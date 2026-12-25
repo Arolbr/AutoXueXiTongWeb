@@ -103,6 +103,15 @@ CREATE TABLE IF NOT EXISTS redeem_card_batch (
   KEY idx_batch_created(created_at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
+CREATE TABLE IF NOT EXISTS app_contact_qr (
+  id TINYINT NOT NULL PRIMARY KEY,
+  mime VARCHAR(32) NOT NULL,
+  image LONGBLOB NOT NULL,
+  size INT NOT NULL,
+  updated_at DATETIME NOT NULL,
+  updated_by BIGINT NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
 CREATE TABLE IF NOT EXISTS redeem_card (
   id BIGINT AUTO_INCREMENT PRIMARY KEY,
   batch_id BIGINT NOT NULL,

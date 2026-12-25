@@ -5,11 +5,15 @@
 from __future__ import annotations
 
 import configparser
+import ipaddress
 import os
+import socket
 from dataclasses import dataclass, field
 import os
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_CONFIG = ROOT / "config.ini"
@@ -182,6 +186,39 @@ class VideoCfg:
     show_progress: bool = True           # 终端进度条
 
 
+@lru_cache(maxsize=32)
+def _host_is_public(host: str) -> bool:
+    try:
+        infos = socket.getaddrinfo(host, None)
+    except Exception:  # noqa: BLE001
+        return False
+    if not infos:
+        return False
+    for info in infos:
+        try:
+            addr = ipaddress.ip_address(info[4][0].split("%", 1)[0])
+        except Exception:  # noqa: BLE001
+            return False
+        if not addr.is_global:
+            return False
+    return True
+
+
+def _vision_url_allowed(url: str) -> bool:
+    """图片识别端点 SSRF 防护：只允许公网 http(s) 主机；私有/环回/元数据地址默认拒绝，管理员可用环境变量显式白名单。"""
+    try:
+        p = urlparse(url)
+        if p.scheme not in ("http", "https") or not p.hostname:
+            return False
+        host = p.hostname.lower()
+        allowed = {x.strip().lower() for x in os.environ.get("SUPERSTAR_VISION_ALLOWED_HOSTS", "").split(",") if x.strip()}
+        if host in allowed:
+            return True
+        return _host_is_public(host)
+    except Exception:  # noqa: BLE001
+        return False
+
+
 @dataclass
 class VisionCfg:
     """独立的图片识别接口。
@@ -196,7 +233,8 @@ class VisionCfg:
 
     @property
     def usable(self) -> bool:
-        return bool(self.base_url.strip() and self.model.strip() and self.api_key.strip())
+        return bool(self.base_url.strip() and self.model.strip() and self.api_key.strip()
+                    and _vision_url_allowed(self.endpoint))
 
     @property
     def endpoint(self) -> str:
@@ -430,7 +468,9 @@ def load(path: str | os.PathLike[str] | None = None) -> Config:
             min_score_ratio=_as_float(hw.get("min_score_ratio"), 0.8),
         ),
         network=NetworkCfg(
-            proxy=n.get("proxy", "").strip(),
+            # 普通用户配置里的 proxy 不再生效；仅服务端管理员可通过环境变量配置代理
+            proxy=(os.environ.get("SUPERSTAR_HTTP_PROXY", "").strip()
+                   or (n.get("proxy", "").strip() if os.environ.get("SUPERSTAR_ALLOW_CONFIG_PROXY", "0") == "1" else "")),
             timeout=_as_int(n.get("timeout"), 20),
             retries=_as_int(n.get("retries"), 3),
             concurrency=max(1, _as_int(n.get("concurrency"), 1)),

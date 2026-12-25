@@ -62,7 +62,8 @@ function kickOut(): void {
 }
 
 async function req<T>(url: string, init?: RequestInit): Promise<T> {
-  const headers: Record<string, string> = { "Content-Type": "application/json" };
+  const headers: Record<string, string> = {};
+  if (!(init?.body instanceof FormData)) headers["Content-Type"] = "application/json";
   const tk = token();
   if (tk) headers["X-Token"] = tk;
   const r = await fetch(url, { headers, ...init });
@@ -138,6 +139,20 @@ export const api = {
     req<{ ok: boolean; error?: string }>("/api/ai/check", { method: "POST", body: JSON.stringify({ apiKey, model }) }),
   aiSaveModel: (model: string) =>
     req<{ ok: boolean; error?: string }>("/api/ai/model", { method: "POST", body: JSON.stringify({ model }) }),
+  aiVisionSave: (baseUrl: string, model: string, apiKey: string) =>
+    req<{ ok: boolean; error?: string }>("/api/ai/vision", { method: "POST", body: JSON.stringify({ baseUrl, model, apiKey }) }),
+  aiVisionClear: () =>
+    req<{ ok: boolean }>("/api/ai/vision", { method: "DELETE" }),
+  contactQr: () =>
+    req<{ enabled: boolean; image?: string; mime?: string; size?: number; updatedAt?: string }>("/api/contact/qr"),
+  adminContactQr: () =>
+    req<{ enabled: boolean; image?: string; mime?: string; size?: number; updatedAt?: string }>("/api/admin/contact-qr"),
+  adminContactQrUpload: (file: File) => {
+    const fd = new FormData();
+    fd.append("file", file);
+    return req<any>("/api/admin/contact-qr", { method: "POST", body: fd });
+  },
+  adminContactQrDelete: () => req<any>("/api/admin/contact-qr", { method: "DELETE" }),
 
   login: (username: string, password: string, mode: "user" | "admin" = "user", device = "") =>
     req<{ loginId: string }>("/api/auth/login", { method: "POST", body: JSON.stringify({ username, password, mode, device }) }),

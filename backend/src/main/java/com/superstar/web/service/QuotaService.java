@@ -423,13 +423,32 @@ public class QuotaService {
     }
 
     private static int asInt(Object o, int def) {
-        try {
-            if (o == null) return def;
-            if (o instanceof Number n) return n.intValue();
-            return Integer.parseInt(String.valueOf(o).trim());
-        } catch (Exception e) {
-            return def;
+        if (o == null) return def;
+        // I-02：拒绝 1.9 这类小数静默截断，也拒绝非数字字符串静默回落默认值
+        if (o instanceof Float || o instanceof Double) {
+            double d = ((Number) o).doubleValue();
+            if (!Double.isFinite(d) || d != Math.rint(d) || d < Integer.MIN_VALUE || d > Integer.MAX_VALUE) {
+                throw bad("数值参数必须是整数且在允许范围内");
+            }
+            return (int) d;
         }
+        if (o instanceof java.math.BigDecimal bd) {
+            try { return bd.intValueExact(); }
+            catch (ArithmeticException e) { throw bad("数值参数必须是整数且在允许范围内"); }
+        }
+        if (o instanceof java.math.BigInteger bi) {
+            try { return bi.intValueExact(); }
+            catch (ArithmeticException e) { throw bad("数值参数必须是整数且在允许范围内"); }
+        }
+        if (o instanceof Number n) {
+            long lv = n.longValue();
+            if (lv < Integer.MIN_VALUE || lv > Integer.MAX_VALUE) throw bad("数值参数超出允许范围");
+            return (int) lv;
+        }
+        String s = String.valueOf(o).trim();
+        if (!s.matches("^-?\\d{1,10}$")) throw bad("数值参数必须为整数");
+        try { return Integer.parseInt(s); }
+        catch (Exception e) { throw bad("数值参数超出允许范围"); }
     }
 
     private static ResponseStatusException bad(String msg) {

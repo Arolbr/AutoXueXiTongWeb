@@ -65,6 +65,8 @@ public class TaskController {
                     "勾选了章节测验/作业，请先配置有效的 DeepSeek API Key");
         }
 
+        // 校验 + 规范化全部用户可配置项（拒绝换行/控制字符/非法 courseIds/越界高级设置）
+        configService.validateForUse(cfg);
         // 落库的 ini 一律抹掉 Key：库里不留明文，执行时再从当前账号配置回填
         String ini = iniBuilder.stripApiKey(iniBuilder.build(u.getCxUsername(), cfg, ""));
         int quota = u.getQuota() == null ? 1 : u.getQuota();

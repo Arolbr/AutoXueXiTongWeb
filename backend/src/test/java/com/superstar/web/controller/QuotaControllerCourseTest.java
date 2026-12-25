@@ -48,6 +48,7 @@ class QuotaControllerCourseTest {
     @Test
     void courseMustBelongToBoundUsersCourseListAndTitleIsServerAuthoritative() throws Exception {
         when(req.getAttribute("appUser")).thenReturn(user(1, "admin", true));
+        when(req.getAttribute("authType")).thenReturn("admin");
         when(quota.isCardSystemEnabled()).thenReturn(true);
         AppUser target = user(5, "stu", false);
         when(userMapper.selectById(5L)).thenReturn(target);
@@ -66,6 +67,7 @@ class QuotaControllerCourseTest {
     @Test
     void rejectsMissingUserMissingTargetAndCourseNotInUsersList() throws Exception {
         when(req.getAttribute("appUser")).thenReturn(user(1, "admin", true));
+        when(req.getAttribute("authType")).thenReturn("admin");
         when(quota.isCardSystemEnabled()).thenReturn(true);
         AppUser target = user(5, "stu", false);
         when(userMapper.selectById(5L)).thenReturn(target);
@@ -94,6 +96,7 @@ class QuotaControllerCourseTest {
     @Test
     void courseListReadFailureBlocksIssuanceAndSwitchOffWins() throws Exception {
         when(req.getAttribute("appUser")).thenReturn(user(1, "admin", true));
+        when(req.getAttribute("authType")).thenReturn("admin");
         when(quota.isCardSystemEnabled()).thenReturn(true);
         AppUser target = user(5, "stu", false);
         when(userMapper.selectById(5L)).thenReturn(target);

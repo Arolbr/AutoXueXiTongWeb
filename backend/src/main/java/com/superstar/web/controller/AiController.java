@@ -78,4 +78,28 @@ public class AiController {
         configService.saveAiModel(u.getCxUsername(), model);
         return json.createObjectNode().put("ok", true);
     }
+
+    /** 保存当前用户自己的识图 AI（视觉模型）配置；API Key 加密落库，执行任务时注入 [vision]。 */
+    @PostMapping("/vision")
+    public JsonNode saveVision(@RequestBody Map<String, String> body, HttpServletRequest req) {
+        AppUser u = (AppUser) req.getAttribute("appUser");
+        try {
+            configService.saveVision(u.getCxUsername(),
+                    body.getOrDefault("baseUrl", ""),
+                    body.getOrDefault("model", ""),
+                    body.getOrDefault("apiKey", ""));
+            return json.createObjectNode().put("ok", true);
+        } catch (org.springframework.web.server.ResponseStatusException e) {
+            return json.createObjectNode().put("ok", false)
+                    .put("error", e.getReason() == null ? "保存视觉模型配置失败" : e.getReason());
+        }
+    }
+
+    /** 清除当前用户的视觉模型配置（之后图片题会跳过而不是猜测）。 */
+    @DeleteMapping("/vision")
+    public JsonNode clearVision(HttpServletRequest req) {
+        AppUser u = (AppUser) req.getAttribute("appUser");
+        configService.clearVision(u.getCxUsername());
+        return json.createObjectNode().put("ok", true);
+    }
 }

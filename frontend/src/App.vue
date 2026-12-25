@@ -24,6 +24,43 @@ const who = ref(adminMode.value
   : localStorage.getItem("who") || "");
 const tab = ref<Tab>("wizard");
 const detailId = ref<number | null>(null);
+const contactOpen = ref(false);
+const contactInfo = ref<any>(null);
+
+async function refreshContact(showPopup = false) {
+  try {
+    const r: any = await api.contactQr();
+    contactInfo.value = r;
+    const exists = !!(r && r.enabled && r.image);
+    if (!exists) {
+      // 管理员未上传或已删除：立即隐藏弹窗/右下角按钮
+      contactOpen.value = false;
+      return;
+    }
+    if (showPopup && !sessionStorage.getItem("contact_qr_shown")) {
+      contactOpen.value = true;
+      sessionStorage.setItem("contact_qr_shown", "1");
+    }
+  } catch (e: any) {
+    if (showPopup) toast(e?.message || "读取联系管理员信息失败");
+  }
+}
+
+async function onContactClick() {
+  try {
+    const r: any = await api.contactQr();
+    contactInfo.value = r;
+    if (r && r.enabled && r.image) contactOpen.value = true;
+    else contactOpen.value = false;
+  } catch (e: any) {
+    toast(e?.message || "读取联系管理员信息失败");
+  }
+}
+
+function onServerChange(e: Event) {
+  const d = (e as CustomEvent).detail;
+  if (d && d.scope === "contact_qr") refreshContact(false);
+}
 
 // 手机端：字幕不放进导航栏（否则导航变厚），改为导航下方单独一条
 const mq = window.matchMedia("(max-width: 720px)");
@@ -224,15 +261,10 @@ function onLogged(p: { name: string; admin: boolean }) {
   tab.value = "wizard";
   detailId.value = null;
   startUserSocket();
-}
-
-function switchToUser() {
-  // 管理员也想刷课：切回普通模式，用同一份 token（后端只认账号权限，不认模式）
-  setMode(false);
-  adminMode.value = false;
-  logged.value = !!token();
-  who.value = localStorage.getItem("who") || who.value;
-  startUserSocket();
+  if (!p.admin) {
+    sessionStorage.removeItem("contact_qr_shown");
+    refreshContact(true);
+  }
 }
 
 function logout() {
@@ -243,15 +275,22 @@ function logout() {
   logged.value = false;
   adminMode.value = false;
   who.value = "";
+  contactOpen.value = false;
+  contactInfo.value = null;
+  sessionStorage.removeItem("contact_qr_shown");
 }
 
 onMounted(() => {
   diag("mounted");
-  if (logged.value && !adminMode.value) startUserSocket();
+  if (logged.value && !adminMode.value) {
+    startUserSocket();
+    refreshContact(!sessionStorage.getItem("contact_qr_shown"));
+  }
   window.addEventListener("superstar:banned", onBannedEvent as EventListener);
   window.addEventListener("superstar:expired", onExpiredEvent as EventListener);
   // 高级设置里改了背景源：立即换
   window.addEventListener("superstar:bg", onBgChanged as EventListener);
+  window.addEventListener("ss-change", onServerChange as EventListener);
   applyBg();
   if (logged.value) loadBgSetting();
   // 心跳：页面闲着的时候也要能发现会话过期（否则用户挂一晚上，第二天点什么都报错）
@@ -259,6 +298,7 @@ onMounted(() => {
     if (!logged.value || adminMode.value) return;
     try {
       await api.quota();
+      await refreshContact(false);
     } catch { /* 401 已在 api.ts 里派发事件 */ }
   }, 60000);
 });
@@ -272,6 +312,7 @@ onBeforeUnmount(() => {
   window.removeEventListener("superstar:banned", onBannedEvent as EventListener);
   window.removeEventListener("superstar:expired", onExpiredEvent as EventListener);
   window.removeEventListener("superstar:bg", onBgChanged as EventListener);
+  window.removeEventListener("ss-change", onServerChange as EventListener);
   document.body.style.backgroundImage = "";
   if (heartbeat) window.clearInterval(heartbeat);
   stopUserSocket();
@@ -299,7 +340,6 @@ onBeforeUnmount(() => {
       </div>
       <div class="me">
         <span>{{ who }}</span>
-        <button class="ghost" @click="switchToUser">切换到刷课</button>
         <button class="ghost" @click="logout">退出</button>
       </div>
     </header>
@@ -343,6 +383,18 @@ onBeforeUnmount(() => {
       <QuotaUser v-else-if="tab === 'redeem'" />
       <Advanced v-else />
     </main>
+
+    <button v-if="contactInfo?.enabled && contactInfo?.image" class="contact-fab" @click="onContactClick">联系管理员</button>
+    <div v-if="contactOpen && contactInfo?.enabled && contactInfo?.image" class="contact-mask" @click.self="contactOpen = false">
+      <div class="contact-dialog" role="dialog" aria-modal="true" aria-label="联系管理员">
+        <button class="contact-close" aria-label="关闭" @click="contactOpen = false">×</button>
+        <h3>联系管理员</h3>
+        <p class="contact-tip">如果刷课中出现问题或无法解决的困难请扫码反馈</p>
+        <img v-if="contactInfo?.image" :src="contactInfo.image" class="contact-qr" alt="群二维码或联系方式二维码" />
+        <p v-if="contactInfo?.updatedAt" class="contact-updated">二维码更新于 {{ contactInfo.updatedAt }}</p>
+        <button class="primary contact-ok" @click="contactOpen = false">我知道了</button>
+      </div>
+    </div>
   </template>
     </div>
     <SiteFooter />
@@ -370,6 +422,40 @@ onBeforeUnmount(() => {
 }
 .bg-btn:hover { background: rgba(40,52,72,.95); }
 .bg-btn:active { transform: scale(.94); }
+
+/* 联系管理员：用户端右下角按钮与登录弹窗 */
+.contact-fab {
+  position: fixed; right: 16px; bottom: 146px; z-index: 46;
+  padding: 9px 13px; border-radius: 999px;
+  background: rgba(38, 90, 190, .92); color: #fff;
+  border: 1px solid rgba(140, 190, 255, .45);
+  box-shadow: 0 6px 18px rgba(0,0,0,.32);
+  font-size: 12.5px; cursor: pointer;
+  -webkit-backdrop-filter: blur(6px); backdrop-filter: blur(6px);
+}
+.contact-fab:hover { background: rgba(54, 112, 224, .98); }
+.contact-fab:active { transform: scale(.96); }
+@media (min-width: 721px) {
+  .contact-fab { right: 22px; bottom: 82px; }
+}
+.contact-mask {
+  position: fixed; inset: 0; z-index: 90;
+  background: rgba(4, 8, 15, .68);
+  display: flex; align-items: center; justify-content: center; padding: 18px;
+}
+.contact-dialog {
+  position: relative; width: min(430px, 94vw); max-height: 88vh; overflow: auto;
+  background: #141c29; border: 1px solid #2a3d58; border-radius: 16px;
+  padding: 22px 20px 18px; text-align: center;
+  box-shadow: 0 20px 60px rgba(0,0,0,.5);
+}
+.contact-dialog h3 { margin: 0 0 8px; color: #eef4ff; font-size: 17px; }
+.contact-tip { margin: 0 0 14px; color: #b9c9df; font-size: 13px; line-height: 1.7; }
+.contact-qr { display: block; max-width: min(280px, 76vw); max-height: 44vh; width: auto; height: auto; margin: 0 auto 10px; border-radius: 12px; background: #fff; padding: 8px; }
+.contact-updated { margin: 0 0 10px; color: #7f93ad; font-size: 11px; }
+.contact-close { position: absolute; right: 10px; top: 8px; width: 30px; height: 30px; border-radius: 50%; border: none; background: transparent; color: #9fb2cc; font-size: 22px; line-height: 1; cursor: pointer; }
+.contact-close:hover { background: rgba(255,255,255,.08); color: #fff; }
+.contact-ok { min-width: 120px; }
 
 /* 换背景的反馈条：图下不动时至少能让人知道发生了什么 */
 .bg-toast {
