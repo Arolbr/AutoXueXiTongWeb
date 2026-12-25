@@ -10,7 +10,7 @@ permissions:
 
 jobs:
   backend:
-    name: Java backend tests
+    name: Java backend tests + release jar
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -19,9 +19,29 @@ jobs:
           distribution: temurin
           java-version: '21'
           cache: maven
-      - name: Compile and run all JUnit tests
+      # 同一个 job 完成测试 + 打包并上传产物：避免第二个 job 只跑 package 时重新解析未缓存的
+      # maven-jar-plugin（曾遇到 Maven Central 429 Too Many Requests 导致 release job 失败）。
+      - name: Run all JUnit tests and package release jar (tests required)
         working-directory: backend
-        run: mvn -B test
+        run: |
+          for attempt in 1 2 3; do
+            echo "Maven test+package attempt $attempt"
+            if mvn -B -ntp -Dmaven.wagon.http.retryHandler.count=5 package; then
+              exit 0
+            fi
+            if [ "$attempt" -lt 3 ]; then
+              echo "Maven failed (possibly transient Central 429), retrying in 20s..."
+              sleep 20
+            fi
+          done
+          exit 1
+      - name: Upload test-gated release jar
+        uses: actions/upload-artifact@v4
+        with:
+          name: superstar-web-release-jar
+          path: backend/target/superstar-web-*.jar
+          if-no-files-found: error
+          retention-days: 7
 
   python:
     name: Python Core tests
@@ -71,7 +91,26 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
-          cache: maven
-      - name: Package without skipping tests
-        working-directory: backend
-        run: mvn -B package
+      - name: Download jar built by tests-required backend job
+        uses: actions/download-artifact@v4
+        with:
+          name: superstar-web-release-jar
+          path: release-jar
+      - name: Verify test-gated release jar
+        shell: bash
+        run: |
+          set -euo pipefail
+          mapfile -t jars < <(find release-jar -type f -name 'superstar-web-*.jar')
+          if [ "${#jars[@]}" -ne 1 ]; then
+            echo "Expected exactly one release jar, found ${#jars[@]}"
+            find release-jar -maxdepth 3 -type f
+            exit 1
+          fi
+          jar="${jars[0]}"
+          echo "Release jar: $jar"
+          ls -lh "$jar"
+          sha256sum "$jar"
+          # 该 jar 由已执行全部 JUnit 测试的 backend job 打包上传；这里校验可执行 Spring Boot 结构
+          jar tf "$jar" > release-jar/contents.txt
+          grep -q '^BOOT-INF/classes/com/superstar/web/' release-jar/contents.txt
+          echo "Verified executable Spring Boot jar built after tests passed."
