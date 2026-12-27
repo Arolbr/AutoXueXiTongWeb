@@ -26,17 +26,20 @@ public class AuthController {
     private final AppUserMapper userMapper;
     private final com.superstar.web.service.CookieVault cookieVault;
     private final com.superstar.web.service.TokenHashService tokenHashService;
+    private final com.superstar.web.service.SmsCaptchaService smsCaptchaService;
     private final ObjectMapper json = new ObjectMapper();
 
     public AuthController(LoginService loginService, AppUserMapper userMapper,
                           com.superstar.web.service.SettingsService settingsService,
                           com.superstar.web.service.CookieVault cookieVault,
-                          com.superstar.web.service.TokenHashService tokenHashService) {
+                          com.superstar.web.service.TokenHashService tokenHashService,
+                          com.superstar.web.service.SmsCaptchaService smsCaptchaService) {
         this.loginService = loginService;
         this.userMapper = userMapper;
         this.settingsService = settingsService;
         this.cookieVault = cookieVault;
         this.tokenHashService = tokenHashService;
+        this.smsCaptchaService = smsCaptchaService;
     }
 
     @PostMapping("/login")
@@ -95,6 +98,34 @@ public class AuthController {
         }
         loginService.checkSmsRate(id);
         return Map.of("ok", loginService.sendSms(id, body.getOrDefault("validate", "")));
+    }
+
+    /** 新建学习通官方点选验证挑战（由后端代理官方协议，前端只负责显示图片与收集点击坐标） */
+    @PostMapping("/sms/captcha/new")
+    public Map<String, Object> smsCaptchaNew(jakarta.servlet.http.HttpServletRequest request) throws Exception {
+        String origin = request.getHeader("Origin");
+        String referer;
+        if (origin != null && origin.matches("^https?://[A-Za-z0-9._:\\-]+$")) {
+            referer = origin + "/";
+        } else {
+            String host = request.getHeader("Host");
+            referer = request.getScheme() + "://" + (host == null ? "localhost" : host) + "/";
+        }
+        return smsCaptchaService.create(referer);
+    }
+
+    /** 提交点选坐标，成功后返回学习通 validate，前端再调用 /sms/send */
+    @PostMapping("/sms/captcha/verify")
+    public Map<String, Object> smsCaptchaVerify(@RequestBody JsonNode body) {
+        String id = body.path("challengeId").asText("");
+        java.util.List<int[]> clicks = new java.util.ArrayList<>();
+        JsonNode arr = body.path("clicks");
+        if (arr.isArray()) {
+            for (JsonNode n : arr) {
+                clicks.add(new int[]{n.path("x").asInt(-1), n.path("y").asInt(-1)});
+            }
+        }
+        return smsCaptchaService.verify(id, clicks);
     }
 
     @PostMapping("/sms/verify")

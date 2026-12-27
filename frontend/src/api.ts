@@ -166,6 +166,12 @@ export const api = {
     req<{ loginId: string }>("/api/auth/sms/start", { method: "POST", body: JSON.stringify({ phone, device, mode: "user" }) }),
   smsSend: (loginId: string, validate: string) =>
     req<{ ok: boolean }>("/api/auth/sms/send", { method: "POST", body: JSON.stringify({ loginId, validate }) }),
+  smsCaptchaNew: () =>
+    req<{ challengeId: string; imageUrl: string; targets: string[]; expiresIn: number }>(
+      "/api/auth/sms/captcha/new", { method: "POST", body: "{}" }),
+  smsCaptchaVerify: (challengeId: string, clicks: { x: number; y: number }[]) =>
+    req<{ ok: boolean; validate?: string; error?: string; refresh?: boolean }>(
+      "/api/auth/sms/captcha/verify", { method: "POST", body: JSON.stringify({ challengeId, clicks }) }),
   smsVerify: (loginId: string, code: string) =>
     req<{ ok: boolean }>("/api/auth/sms/verify", { method: "POST", body: JSON.stringify({ loginId, code }) }),
   qrStart: (device = "") =>

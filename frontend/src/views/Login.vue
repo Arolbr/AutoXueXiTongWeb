@@ -33,8 +33,17 @@ let smsLoginId = "";
 let smsPhoneBound = "";
 let smsReady = false;
 let cooldownTimer: number | undefined;
-let smsCaptchaInstance: any = null;
-let captchaScriptPromise: Promise<void> | null = null;
+// 学习通官方点选验证码（由后端代理官方协议，前端只显示图片并收集 3 次点击坐标）
+const smsCapOpen = ref(false);
+const smsCapLoading = ref(false);
+const smsCapSubmitting = ref(false);
+const smsCapChallengeId = ref("");
+const smsCapImage = ref("");
+const smsCapTargets = ref<string[]>([]);
+const smsCapClicks = ref<{ x: number; y: number; left: number; top: number }[]>([]);
+const smsCapError = ref("");
+let smsCapNaturalW = 320;
+let smsCapNaturalH = 160;
 
 // ---- 扫码登录状态 ----
 const qrImage = ref("");
@@ -224,37 +233,96 @@ async function refreshQr() {
 }
 
 // ------------------------------------------------------------ 手机验证码登录 ----
-function loadScriptOnce(src: string): Promise<void> {
-  return new Promise((resolve, reject) => {
-    const s = document.createElement("script");
-    s.src = src;
-    s.async = true;
-    s.onload = () => resolve();
-    s.onerror = () => reject(new Error("学习通安全验证脚本加载失败，请检查网络后重试"));
-    document.head.appendChild(s);
-  });
+async function loadSmsCaptcha(): Promise<void> {
+  smsCapLoading.value = true;
+  smsCapError.value = "";
+  smsCapClicks.value = [];
+  smsCapSubmitting.value = false;
+  try {
+    const r = await api.smsCaptchaNew();
+    smsCapChallengeId.value = r.challengeId;
+    smsCapImage.value = r.imageUrl;
+    smsCapTargets.value = r.targets || [];
+  } catch (e: any) {
+    smsCapChallengeId.value = "";
+    smsCapImage.value = "";
+    smsCapTargets.value = [];
+    smsCapError.value = e?.message || "学习通安全验证加载失败，请重试";
+  } finally {
+    smsCapLoading.value = false;
+  }
 }
 
-/** 学习通官方点选验证组件依赖 jQuery；仅在需要时按需加载，不影响密码登录 */
-async function ensureCaptchaScripts(): Promise<void> {
-  if (!captchaScriptPromise) {
-    captchaScriptPromise = (async () => {
-      const w = window as any;
-      if (!w.jQuery) {
-        await loadScriptOnce("https://passport2-static.chaoxing.com/js/jquery.min.js");
-      }
-      if (!w.initCXCaptcha) {
-        await loadScriptOnce(`https://captcha.chaoxing.com/load.min.js?t=${Math.floor(Date.now() / 600000)}`);
-      }
-      if (typeof (window as any).initCXCaptcha !== "function") {
-        throw new Error("学习通安全验证加载失败，请稍后重试");
-      }
-    })().catch((e) => {
-      captchaScriptPromise = null;
-      throw e;
-    });
+function closeSmsCaptcha() {
+  smsCapOpen.value = false;
+  smsCapSubmitting.value = false;
+  smsCapLoading.value = false;
+  smsCapError.value = "";
+  smsCapClicks.value = [];
+  smsSending.value = false;
+}
+
+function onSmsCapImageLoad(e: Event) {
+  const img = e.target as HTMLImageElement;
+  if (img.naturalWidth > 0 && img.naturalHeight > 0) {
+    smsCapNaturalW = img.naturalWidth;
+    smsCapNaturalH = img.naturalHeight;
   }
-  await captchaScriptPromise;
+}
+
+function onSmsCapImageClick(e: MouseEvent) {
+  if (!smsCapImage.value || smsCapLoading.value || smsCapSubmitting.value) return;
+  if (smsCapClicks.value.length >= 3) return;
+  const el = e.currentTarget as HTMLElement;
+  const rect = el.getBoundingClientRect();
+  if (rect.width <= 0 || rect.height <= 0) return;
+  const nx = Math.min(1, Math.max(0, (e.clientX - rect.left) / rect.width));
+  const ny = Math.min(1, Math.max(0, (e.clientY - rect.top) / rect.height));
+  if (smsCapClicks.value.length === 0) smsCapError.value = "";
+  const x = Math.round(nx * smsCapNaturalW);
+  const y = Math.round(ny * smsCapNaturalH);
+  smsCapClicks.value = [...smsCapClicks.value, { x, y, left: nx * 100, top: ny * 100 }];
+  if (smsCapClicks.value.length >= 3) void submitSmsCaptcha();
+}
+
+async function submitSmsCaptcha(): Promise<void> {
+  if (smsCapSubmitting.value) return;
+  if (smsCapClicks.value.length !== 3) {
+    smsCapError.value = "请依次点击提示的 3 个字";
+    return;
+  }
+  smsCapSubmitting.value = true;
+  smsCapError.value = "";
+  try {
+    const clicks = smsCapClicks.value.map((c) => ({ x: c.x, y: c.y }));
+    const vr = await api.smsCaptchaVerify(smsCapChallengeId.value, clicks);
+    if (!vr.ok || !vr.validate) {
+      smsCapSubmitting.value = false;
+      await loadSmsCaptcha();
+      if (!smsCapError.value) smsCapError.value = vr.error || "验证未通过，请重新点选";
+      return;
+    }
+    // 验证通过后再创建短信登录会话，避免用户只打开不完成时堆积无效会话
+    const lid = await ensureSmsSession();
+    if (!lid) {
+      smsCapSubmitting.value = false;
+      smsCapError.value = "登录会话创建失败，请重试";
+      return;
+    }
+    const r = await api.smsSend(lid, vr.validate);
+    if (!r.ok) {
+      smsCapSubmitting.value = false;
+      smsCapError.value = "登录会话已失效，请关闭后重新点击「获取验证码」";
+      return;
+    }
+    smsCapOpen.value = false;
+    smsCapSubmitting.value = false;
+    smsCapClicks.value = [];
+    smsSending.value = true; // 等待 WS 的 sms 事件返回发送结果与冷却时间
+  } catch (e: any) {
+    smsCapSubmitting.value = false;
+    smsCapError.value = friendly(e?.message || "学习通安全验证失败，请重试");
+  }
 }
 
 async function ensureSmsSession(): Promise<string> {
@@ -289,54 +357,10 @@ async function openSmsCaptcha() {
     smsError.value = "请输入正确的 11 位手机号";
     return;
   }
-  smsSending.value = true;
   smsHint.value = "";
   smsError.value = "";
-  try {
-    await ensureSmsSession();
-    await ensureCaptchaScripts();
-    if (!smsCaptchaInstance) {
-      await new Promise<void>((resolve, reject) => {
-        const w = window as any;
-        w.initCXCaptcha({
-          captchaId: "GcXX5vewqE7DezKGlyvleKCnkTglvGpL",
-          element: "#cx-captcha",
-          mode: "popup",
-          language: "CN",
-          type: "textclick",
-          onVerify: async (_err: any, data: any) => {
-            const lid = smsLoginId;
-            const validate = String(data?.validate || "");
-            if (!lid || !validate) {
-              smsSending.value = false;
-              smsError.value = "安全验证结果无效，请重试";
-              return;
-            }
-            try {
-              const r = await api.smsSend(lid, validate);
-              if (!r.ok) {
-                smsSending.value = false;
-                smsError.value = "登录会话已失效，请重新点击「获取验证码」";
-              }
-            } catch (e: any) {
-              smsSending.value = false;
-              smsError.value = friendly(e?.message || "发送验证码失败");
-            }
-            try { smsCaptchaInstance?.refresh?.(); } catch { /* ignore */ }
-          },
-        }, (instance: any) => {
-          smsCaptchaInstance = instance;
-          resolve();
-        }, (err: any) => {
-          reject(new Error("学习通安全验证初始化失败" + (err?.status ? `（HTTP ${err.status}）` : "")));
-        });
-      });
-    }
-    smsCaptchaInstance.popUp();
-  } catch (e: any) {
-    smsSending.value = false;
-    smsError.value = e?.message || "加载学习通安全验证失败，请稍后重试";
-  }
+  smsCapOpen.value = true;
+  await loadSmsCaptcha();
 }
 
 async function submitSms() {
@@ -488,22 +512,13 @@ async function submitCaptcha() {
   captcha.value = null;
 }
 
-/** 用户点学习通验证弹层的 × 关闭时，恢复「获取验证码」按钮，避免一直卡在“验证中…” */
-function onDocumentClick(e: MouseEvent) {
-  const el = e.target as HTMLElement | null;
-  if (el && el.closest && el.closest(".cx_modal_close, .cx_icon-close")) {
-    window.setTimeout(() => { if (smsSending.value) smsSending.value = false; }, 80);
-  }
-}
-
 onBeforeUnmount(() => {
-  document.removeEventListener("click", onDocumentClick, true);
   cancelActive();
   clearCooldown();
+  smsCapOpen.value = false;
 });
 
 onMounted(() => {
-  document.addEventListener("click", onDocumentClick, true);
   const hint = localStorage.getItem("auth_hint") || localStorage.getItem("banned_hint");
   if (hint) {
     error.value = hint;
@@ -582,7 +597,6 @@ onMounted(() => {
           {{ busy ? "登录中…" : "验证码登录" }}
         </button>
         <p class="foot">验证码由学习通官方接口发送，获取前需完成学习通安全验证；也可在「学习通 APP」查看登录验证码。</p>
-        <div id="cx-captcha" class="cx-captcha-host"></div>
       </template>
 
       <!-- 扫码登录（仅普通用户） -->
@@ -612,6 +626,36 @@ onMounted(() => {
         </div>
       </div>
     </div>
+
+    <Teleport to="body">
+      <div v-if="smsCapOpen" class="sms-cap-mask" @click.self="closeSmsCaptcha">
+        <div class="sms-cap-box" role="dialog" aria-modal="true" aria-label="学习通安全验证">
+          <div class="sms-cap-head">
+            <strong>学习通安全验证</strong>
+            <button type="button" class="sms-cap-close" aria-label="关闭" @click="closeSmsCaptcha">×</button>
+          </div>
+          <div v-if="smsCapLoading" class="sms-cap-tip">正在获取验证图片…</div>
+          <template v-else-if="smsCapImage">
+            <div class="sms-cap-prompt">
+              请依次点击：
+              <span v-for="(t, i) in smsCapTargets" :key="i" class="sms-cap-target">{{ t }}</span>
+              <span class="sms-cap-step">（{{ smsCapClicks.length }}/3）</span>
+            </div>
+            <div class="sms-cap-img-wrap">
+              <img :src="smsCapImage" alt="学习通点选验证码" draggable="false"
+                   @load="onSmsCapImageLoad" @click="onSmsCapImageClick" />
+              <span v-for="(c, i) in smsCapClicks" :key="i" class="sms-cap-pin"
+                    :style="{ left: c.left + '%', top: c.top + '%' }">{{ i + 1 }}</span>
+            </div>
+            <div class="sms-cap-tip">
+              {{ smsCapSubmitting ? "正在验证…" : "请按提示顺序点击图中文字，点满 3 次自动验证" }}
+            </div>
+          </template>
+          <div v-if="smsCapError" class="sms-cap-err">{{ smsCapError }}</div>
+          <button v-if="!smsCapLoading" type="button" class="sms-cap-refresh" @click="loadSmsCaptcha">换一张</button>
+        </div>
+      </div>
+    </Teleport>
   </div>
 </template>
 
@@ -662,7 +706,50 @@ onMounted(() => {
 .qr-tip { font-size: 12px; color: var(--muted); text-align: center; margin: 0; line-height: 1.6; }
 .qr-tip.scanned { color: #7ee2a8; }
 .refresh-qr { font-size: 12px; padding: 6px 14px; }
-.cx-captcha-host { position: relative; z-index: 0; }
+.sms-cap-mask {
+  position: fixed; inset: 0; z-index: 3000; background: rgba(0, 0, 0, .68);
+  display: flex; align-items: center; justify-content: center; padding: 16px;
+}
+.sms-cap-box {
+  width: min(380px, 100%); max-height: calc(100dvh - 32px); overflow-y: auto;
+  background: #f7f9fc; color: #1c2533; border-radius: 16px; padding: 16px;
+  box-shadow: 0 24px 60px rgba(0, 0, 0, .45);
+}
+.sms-cap-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; }
+.sms-cap-head strong { font-size: 16px; }
+.sms-cap-close {
+  min-height: 0; width: 28px; height: 28px; padding: 0; border-radius: 50%;
+  border: none; background: transparent; color: #6b7689; font-size: 20px; line-height: 1;
+}
+.sms-cap-close:hover { background: #e8edf5; color: #1c2533; border: none; }
+.sms-cap-prompt { font-size: 14px; text-align: center; margin: 4px 0 10px; color: #3b4658; }
+.sms-cap-target {
+  display: inline-block; margin: 2px 3px; padding: 2px 8px; border-radius: 6px;
+  background: #e6efff; color: #1456d8; font-weight: 700; font-size: 17px;
+}
+.sms-cap-step { font-size: 12px; color: #7a8599; margin-left: 2px; }
+.sms-cap-img-wrap {
+  position: relative; width: 320px; max-width: 100%; margin: 0 auto;
+  border-radius: 8px; overflow: hidden; user-select: none; touch-action: manipulation;
+  background: #dfe5ee; line-height: 0;
+}
+.sms-cap-img-wrap img {
+  display: block; width: 100%; height: auto; cursor: crosshair;
+  -webkit-user-drag: none;
+}
+.sms-cap-pin {
+  position: absolute; width: 22px; height: 22px; margin: -11px 0 0 -11px;
+  border-radius: 50%; background: #1677ff; color: #fff; border: 2px solid #fff;
+  display: grid; place-items: center; font-size: 12px; font-weight: 700; line-height: 1;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, .35); pointer-events: none;
+}
+.sms-cap-tip { font-size: 12px; color: #6b7689; text-align: center; margin: 10px 0 4px; line-height: 1.5; }
+.sms-cap-err { font-size: 12px; color: #d93025; text-align: center; margin: 8px 0 2px; line-height: 1.5; }
+.sms-cap-refresh {
+  display: block; margin: 10px auto 0; min-height: 0; padding: 6px 14px; font-size: 12px;
+  background: #eef2f8; color: #2f3b4f; border: 1px solid #cfd8e6; border-radius: 8px;
+}
+.sms-cap-refresh:hover { background: #e2e9f4; border-color: #b6c4d9; }
 .mask { position: fixed; inset: 0; background: rgba(4,6,10,.72); display: grid; place-items: center; padding: 16px; }
 .cap { background: var(--card); border: 1px solid var(--line); border-radius: 16px; padding: 20px; width: min(330px, 100%); }
 .cap img { display: block; width: 100%; margin: 10px 0; border-radius: 8px; background: #fff; }
