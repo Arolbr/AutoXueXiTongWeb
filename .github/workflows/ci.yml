@@ -38,7 +38,7 @@ jobs:
           done
           exit 1
       - name: Upload test-gated release jar
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: superstar-web-release-jar
           path: backend/target/superstar-web-*.jar
