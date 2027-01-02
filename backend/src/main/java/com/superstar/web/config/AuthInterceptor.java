@@ -6,6 +6,8 @@ import com.superstar.web.mapper.AppUserMapper;
 import com.superstar.web.service.TokenHashService;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
 import org.springframework.web.util.UriUtils;
 import org.springframework.web.servlet.HandlerInterceptor;
@@ -15,6 +17,7 @@ import java.util.Locale;
 
 @Component
 public class AuthInterceptor implements HandlerInterceptor {
+    private static final Logger log = LoggerFactory.getLogger(AuthInterceptor.class);
 
     public static final String USER_ATTR = "appUser";
     public static final String AUTH_TYPE = "authType";   // user / admin
@@ -36,6 +39,8 @@ public class AuthInterceptor implements HandlerInterceptor {
         String lowerRaw = raw.toLowerCase(Locale.ROOT);
         if (raw.indexOf(';') >= 0 || raw.indexOf('\\') >= 0
                 || lowerRaw.contains("%3b") || lowerRaw.contains("%2f") || lowerRaw.contains("%5c") || lowerRaw.contains("%00")) {
+            log.warn("[security] reject ambiguous request path remote={} path={}", req.getRemoteAddr(),
+                    raw.substring(0, Math.min(120, raw.length())));
             writeJson(resp, 400, "请求路径不合法");
             return false;
         }
@@ -81,15 +86,20 @@ public class AuthInterceptor implements HandlerInterceptor {
         if ("admin".equals(authType)) {
             boolean allowed = adminPath || path.equals("/api/ws/ticket") || path.equals("/api/version");
             if (!allowed) {
+                log.warn("[security] admin token used on non-admin path remote={} path={}", req.getRemoteAddr(),
+                        path.substring(0, Math.min(120, path.length())));
                 writeJson(resp, 403, "管理员令牌仅用于管理员接口");
                 return false;
             }
         } else if ("user".equals(authType) && adminPath) {
+            log.warn("[security] user token attempted admin path remote={} path={} uid={}", req.getRemoteAddr(),
+                    path.substring(0, Math.min(120, path.length())), u.getId());
             writeJson(resp, 403, "需要管理员权限");
             return false;
         }
         // 封禁账号：即使已经登录过（token 还在），也一律挡在业务接口外面
         if (u.getBanned() != null && u.getBanned() == 1) {
+            log.warn("[security] banned account rejected remote={} path={}", req.getRemoteAddr(), path);
             writeJson(resp, 403, "账号已被管理员封禁");
             return false;
         }

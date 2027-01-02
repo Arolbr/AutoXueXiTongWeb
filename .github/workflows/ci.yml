@@ -71,15 +71,49 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: '20'
+          node-version: '22'
           cache: npm
           cache-dependency-path: frontend/package-lock.json
       - name: Install locked dependencies
         working-directory: frontend
         run: npm ci
+      - name: Audit production and dev dependencies
+        working-directory: frontend
+        run: npm audit --audit-level=high
+      - name: Reject unsafe DOM HTML sinks
+        shell: bash
+        run: |
+          if grep -RInE 'v-html|innerHTML|outerHTML|insertAdjacentHTML|document\.write' frontend/src; then
+            echo "Unsafe DOM HTML sink found in frontend/src; use text interpolation or a reviewed sanitizer."
+            exit 1
+          fi
       - name: Production build
         working-directory: frontend
         run: npm run build
+
+  dependency-audit:
+    name: Maven dependency vulnerability scan (OWASP)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+      - name: Run OWASP Dependency-Check (fail on CVSS >= 9)
+        working-directory: backend
+        env:
+          NVD_API_KEY: ${{ secrets.NVD_API_KEY }}
+        run: mvn -B -ntp -DskipTests org.owasp:dependency-check-maven:13.1.0:check -DfailBuildOnCVSS=9
+      - name: Upload dependency-check reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: dependency-check-reports
+          path: backend/target/dependency-check-report.*
+          if-no-files-found: ignore
+          retention-days: 14
 
   release-package:
     name: Backend release jar (tests required)

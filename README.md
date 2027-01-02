@@ -420,6 +420,16 @@ A：不能。本项目只支持 MySQL 8。
 - **自动化测试/发布**：`.github/workflows/ci.yml` 含 Java/Python/Vue/打包；`build-release.ps1` 不再跳过 Maven 测试。Python `tools/selftest.py` 依赖真实 config.ini/学习通 Cookie，CI 只运行 unittest 与语法检查并说明原因。
 - **迁移**：继续幂等启动迁移（`SchemaMigrator` + `QuotaService` + `TokenHashService`），暂未自动启用 Flyway；后续按“旧库基线识别 → V1 基线 → 逐版本迁移”实施，不重建现有库。
 
+### 2027-01-02 第三方安全审计整改
+
+- **P0 生产安全启动检查**：新增 `ProductionSecurityGuard`，生产 profile/环境启动时强制校验外部 `SUPERSTAR_SECRET_KEY`（Base64 32 字节）、`prod` profile 启用 `require-external-secret=true`、`DB_USER`/`DB_PASSWORD` 已配置且非 root/空口令/常见弱口令，否则直接阻止启动。
+- **P1 短信验证码限流**：新增 Redis 固定窗口 `PublicRateLimiter`（Redis 不可用时本机内存降级）与真实客户端 IP 解析 `ClientIpResolver`（仅信任本机代理的 `X-Forwarded-For`，从右向左取第一个非代理地址，防伪造）；`/api/auth/sms/captcha/new` 每 IP 5 次/分钟、全局 150 次/分钟，`/verify` 每 IP 15 次/分钟、全局 180 次/分钟；失败达到 8 次封禁 10 分钟；`SmsCaptchaService` 增加外部请求并发信号量（4）与原子挑战计数（400）；请求体由 Spring 限制在合理范围，验证坐标严格限定 3 个且必须在 320×160 内。
+- **P1 人脸文件解析加固（功能仍默认停用）**：`FaceController` 增加扩展名/魔数校验、图片 12MB / y4m 80MB 大小限制、每用户 3 次/分钟上传限流、同一用户单任务锁、全局转换并发信号量；Python 子进程超时后强制终止进程树；转换改为先写 staging 文件再原子替换，失败不破坏旧文件；清空人脸时限制只删除 `data/face` 下文件。`python-core/tools/prep_face.py` 严格校验 Y4M 头（YUV4MPEG2、宽高/偶数/最大像素、仅 C420 系列、FRAME 标记、完整帧长度）以及图片格式/宽高/总像素/文件大小。
+- **P1 公共接口资源限制**：`BackgroundController` 的 `/api/bg`、`/api/bg/raw` 增加每 IP/全局限流；`/raw` 改为流式读取并硬限制响应体 5MB（超出立即中止，413），同时校验图片魔数（JPEG/PNG/WebP/GIF），不再无限缓冲上游响应。
+- **P2 XSS / Token**：确认 `frontend/src` 当前不存在 `v-html` / `innerHTML` / `outerHTML` / `insertAdjacentHTML` / `document.write` / `eval` 动态 HTML 注入点；CI 增加静态检查禁止新增这些危险 sink；CSP 收紧为 `script-src 'self'`；Token 仍存 localStorage（为兼容现有登录/ngrok），未来迁移 HttpOnly Cookie 时需同步 CSRF 与 WS ticket 设计。
+- **P2 依赖升级与扫描**：前端 Vite 5.4.3 → 8.4.6、`@vitejs/plugin-vue` 5.x → 6.1.2（修复 dev server 相关公告；`npm audit` 0 漏洞）；后端 Spring Boot 3.3.5 → 3.5.16、MyBatis-Plus 3.5.7 → 3.5.19；新增 `.github/dependabot.yml`、CI 的 `npm audit --audit-level=high`、OWASP Dependency-Check Maven 扫描 job 与危险 DOM sink 检查。
+- **P2 安全审计日志**：验证码限流/封禁/校验失败、越权访问管理员接口、歧义路径、人脸上传限流/超时/失败、背景图超限/限流等均写入 `[security]` 服务端日志（含 IP/UID，敏感 Token/密码/密钥不落日志）。
+
 ### 2026-12-25 安全评估报告整改
 
 按安全评估报告（M-01/L-01~05/I-01~05）完成：

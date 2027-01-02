@@ -27,23 +27,29 @@ public class AuthController {
     private final com.superstar.web.service.CookieVault cookieVault;
     private final com.superstar.web.service.TokenHashService tokenHashService;
     private final com.superstar.web.service.SmsCaptchaService smsCaptchaService;
+    private final com.superstar.web.service.PublicRateLimiter rateLimiter;
+    private final com.superstar.web.service.ClientIpResolver clientIpResolver;
     private final ObjectMapper json = new ObjectMapper();
 
     public AuthController(LoginService loginService, AppUserMapper userMapper,
                           com.superstar.web.service.SettingsService settingsService,
                           com.superstar.web.service.CookieVault cookieVault,
                           com.superstar.web.service.TokenHashService tokenHashService,
-                          com.superstar.web.service.SmsCaptchaService smsCaptchaService) {
+                          com.superstar.web.service.SmsCaptchaService smsCaptchaService,
+                          com.superstar.web.service.PublicRateLimiter rateLimiter,
+                          com.superstar.web.service.ClientIpResolver clientIpResolver) {
         this.loginService = loginService;
         this.userMapper = userMapper;
         this.settingsService = settingsService;
         this.cookieVault = cookieVault;
         this.tokenHashService = tokenHashService;
         this.smsCaptchaService = smsCaptchaService;
+        this.rateLimiter = rateLimiter;
+        this.clientIpResolver = clientIpResolver;
     }
 
     @PostMapping("/login")
-    public Map<String, Object> login(@RequestBody Map<String, String> body) throws Exception {
+    public Map<String, Object> login(@RequestBody Map<String, String> body, jakarta.servlet.http.HttpServletRequest request) throws Exception {
         String username = body.getOrDefault("username", "").trim();
         String password = body.getOrDefault("password", "");
         if (username.isBlank() || password.isBlank()) {
@@ -57,7 +63,7 @@ public class AuthController {
             throw new org.springframework.web.server.ResponseStatusException(
                     org.springframework.http.HttpStatus.FORBIDDEN, "该账号已被管理员封禁");
         }
-        String id = loginService.start(username, body.getOrDefault("password", ""), clientIp());
+        String id = loginService.start(username, body.getOrDefault("password", ""), clientIp(request));
         return Map.of("loginId", id, "wsTicket", loginService.wsTicket(id));
     }
 
@@ -69,7 +75,7 @@ public class AuthController {
 
     // ------------------------------------------------------------ 手机验证码登录（仅普通用户） ----
     @PostMapping("/sms/start")
-    public Map<String, Object> smsStart(@RequestBody Map<String, String> body) throws Exception {
+    public Map<String, Object> smsStart(@RequestBody Map<String, String> body, jakarta.servlet.http.HttpServletRequest request) throws Exception {
         if ("admin".equals(body.get("mode"))) {
             throw new org.springframework.web.server.ResponseStatusException(
                     org.springframework.http.HttpStatus.FORBIDDEN, "管理员登录仅支持账号密码");
@@ -85,7 +91,7 @@ public class AuthController {
             throw new org.springframework.web.server.ResponseStatusException(
                     org.springframework.http.HttpStatus.FORBIDDEN, "该账号已被管理员封禁");
         }
-        String id = loginService.startSms(phone, clientIp());
+        String id = loginService.startSms(phone, clientIp(request));
         return Map.of("loginId", id, "wsTicket", loginService.wsTicket(id));
     }
 
@@ -103,6 +109,19 @@ public class AuthController {
     /** 新建学习通官方点选验证挑战（由后端代理官方协议，前端只负责显示图片与收集点击坐标） */
     @PostMapping("/sms/captcha/new")
     public Map<String, Object> smsCaptchaNew(jakarta.servlet.http.HttpServletRequest request) throws Exception {
+        String ip = clientIp(request);
+        if (rateLimiter.isBanned("ban:sms-captcha:" + ip)) {
+            throw new org.springframework.web.server.ResponseStatusException(
+                    org.springframework.http.HttpStatus.TOO_MANY_REQUESTS, "验证操作过于频繁，请稍后再试");
+        }
+        boolean allowed = rateLimiter.allow("rl:sms-captcha:new:ip:" + ip, 5, 60_000L)
+                && rateLimiter.allow("rl:sms-captcha:new:global", 150, 60_000L);
+        if (!allowed) {
+            org.slf4j.LoggerFactory.getLogger(AuthController.class)
+                    .warn("[security] captcha-new rate limited ip={}", ip);
+            throw new org.springframework.web.server.ResponseStatusException(
+                    org.springframework.http.HttpStatus.TOO_MANY_REQUESTS, "获取验证码太频繁，请一分钟后再试");
+        }
         String origin = request.getHeader("Origin");
         String referer;
         if (origin != null && origin.matches("^https?://[A-Za-z0-9._:\\-]+$")) {
@@ -111,12 +130,31 @@ public class AuthController {
             String host = request.getHeader("Host");
             referer = request.getScheme() + "://" + (host == null ? "localhost" : host) + "/";
         }
-        return smsCaptchaService.create(referer);
+        try {
+            return smsCaptchaService.create(referer);
+        } catch (IllegalStateException e) {
+            throw new org.springframework.web.server.ResponseStatusException(
+                    org.springframework.http.HttpStatus.TOO_MANY_REQUESTS, e.getMessage());
+        }
     }
 
     /** 提交点选坐标，成功后返回学习通 validate，前端再调用 /sms/send */
     @PostMapping("/sms/captcha/verify")
-    public Map<String, Object> smsCaptchaVerify(@RequestBody JsonNode body) {
+    public Map<String, Object> smsCaptchaVerify(@RequestBody JsonNode body, jakarta.servlet.http.HttpServletRequest request) {
+        String ip = clientIp(request);
+        if (rateLimiter.isBanned("ban:sms-captcha:" + ip)) {
+            throw new org.springframework.web.server.ResponseStatusException(
+                    org.springframework.http.HttpStatus.TOO_MANY_REQUESTS, "验证失败次数过多，请稍后再试");
+        }
+        boolean allowed = rateLimiter.allow("rl:sms-captcha:verify:ip:" + ip, 15, 60_000L)
+                && rateLimiter.allow("rl:sms-captcha:verify:global", 180, 60_000L);
+        if (!allowed) {
+            rateLimiter.ban("ban:sms-captcha:" + ip, 120_000L);
+            org.slf4j.LoggerFactory.getLogger(AuthController.class)
+                    .warn("[security] captcha-verify rate limited ip={}", ip);
+            throw new org.springframework.web.server.ResponseStatusException(
+                    org.springframework.http.HttpStatus.TOO_MANY_REQUESTS, "验证请求过于频繁，请稍后再试");
+        }
         String id = body.path("challengeId").asText("");
         java.util.List<int[]> clicks = new java.util.ArrayList<>();
         JsonNode arr = body.path("clicks");
@@ -125,7 +163,17 @@ public class AuthController {
                 clicks.add(new int[]{n.path("x").asInt(-1), n.path("y").asInt(-1)});
             }
         }
-        return smsCaptchaService.verify(id, clicks);
+        Map<String, Object> result = smsCaptchaService.verify(id, clicks);
+        boolean ok = Boolean.TRUE.equals(result.get("ok"));
+        if (ok) {
+            rateLimiter.clear("rl:sms-captcha:fail:" + ip);
+        } else if (Boolean.TRUE.equals(result.get("refresh"))) {
+            rateLimiter.recordFailure("rl:sms-captcha:fail:" + ip, "ban:sms-captcha:" + ip,
+                    8, 600_000L, 600_000L);
+            org.slf4j.LoggerFactory.getLogger(AuthController.class)
+                    .warn("[security] captcha verify failed ip={} msg={}", ip, result.get("error"));
+        }
+        return result;
     }
 
     @PostMapping("/sms/verify")
@@ -142,12 +190,12 @@ public class AuthController {
 
     // ------------------------------------------------------------ 扫码登录（仅普通用户） ----
     @PostMapping("/qr/start")
-    public Map<String, Object> qrStart(@RequestBody(required = false) Map<String, String> body) throws Exception {
+    public Map<String, Object> qrStart(@RequestBody(required = false) Map<String, String> body, jakarta.servlet.http.HttpServletRequest request) throws Exception {
         if (body != null && "admin".equals(body.get("mode"))) {
             throw new org.springframework.web.server.ResponseStatusException(
                     org.springframework.http.HttpStatus.FORBIDDEN, "管理员登录仅支持账号密码");
         }
-        String id = loginService.startQr(clientIp());
+        String id = loginService.startQr(clientIp(request));
         return Map.of("loginId", id, "wsTicket", loginService.wsTicket(id));
     }
 
@@ -236,13 +284,10 @@ public class AuthController {
         return (dev == null || dev.isBlank()) ? "unknown" : dev.trim();
     }
 
-    /** 取当前请求来源 IP（不信任客户端伪造的 X-Forwarded-For，反向代理场景由容器 remoteAddr 决定）。 */
-    private String clientIp() {
+    /** 解析真实客户端 IP：仅受信任本机反向代理（ngrok）转发的 X-Forwarded-For 才生效。 */
+    private String clientIp(jakarta.servlet.http.HttpServletRequest req) {
         try {
-            jakarta.servlet.http.HttpServletRequest req = (jakarta.servlet.http.HttpServletRequest)
-                    org.springframework.web.context.request.RequestContextHolder.currentRequestAttributes()
-                            .resolveReference("request");
-            String ip = req.getRemoteAddr();
+            String ip = clientIpResolver.resolve(req);
             return ip == null || ip.isBlank() ? "unknown" : ip;
         } catch (Exception e) {
             return "unknown";
