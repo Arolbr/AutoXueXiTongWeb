@@ -33,14 +33,24 @@ public class ConfigService {
 
     private static final Logger log = LoggerFactory.getLogger(ConfigService.class);
     private static final String PREFIX = "acc:";
+    private static final java.util.Set<String> ALLOWED_TOP_KEYS = java.util.Set.of(
+            "adv", "password", "course_ids", "do_video", "do_document", "do_audio", "do_quiz",
+            "do_homework", "parallel", "playback_rate", "ai", "vision");
 
     private final AppConfigMapper mapper;
     private final SecretCipher cipher;
+    private final String visionAllowedHosts;
     private final ObjectMapper json = new ObjectMapper();
 
+    @org.springframework.beans.factory.annotation.Autowired
     public ConfigService(AppConfigMapper mapper, SecretCipher cipher) {
+        this(mapper, cipher, System.getenv("SUPERSTAR_VISION_ALLOWED_HOSTS"));
+    }
+
+    ConfigService(AppConfigMapper mapper, SecretCipher cipher, String visionAllowedHosts) {
         this.mapper = mapper;
         this.cipher = cipher;
+        this.visionAllowedHosts = visionAllowedHosts == null ? "" : visionAllowedHosts;
     }
 
     private static String key(String account) {
@@ -87,12 +97,16 @@ public class ConfigService {
                 if (!plain.isEmpty() && needsReencrypt) upgradeToEncrypted(c, cfg);
             }
         }
+        // 丢弃历史遗留的未知顶层字段，避免旧脏数据导致后续保存一直被拒
+        java.util.List<String> unknown = new java.util.ArrayList<>();
+        cfg.fieldNames().forEachRemaining(k -> { if (!ALLOWED_TOP_KEYS.contains(k)) unknown.add(k); });
+        for (String k : unknown) ((ObjectNode) cfg).remove(k);
         return cfg;
     }
 
     public void save(String account, JsonNode cfg) {
-        ObjectNode out = cfg != null && cfg.isObject()
-                ? ((ObjectNode) cfg).deepCopy() : json.createObjectNode();
+        if (cfg == null || !cfg.isObject()) throw badConfig("配置必须是 JSON 对象");
+        ObjectNode out = ((ObjectNode) cfg).deepCopy();
         validateForUse(out);
         JsonNode ai = out.get("ai");
         if (ai instanceof ObjectNode aiObj) {
@@ -118,6 +132,35 @@ public class ConfigService {
         upsert(key(account), out.toString());
     }
 
+    /**
+     * 部分更新配置：只合并请求中出现的字段（嵌套对象递归合并），未提交的字段保持原值；
+     * 不再像旧版那样整份替换，避免漏传字段把已有配置清空。未知顶层字段直接 400。
+     */
+    public void merge(String account, JsonNode patch) {
+        if (patch == null || !patch.isObject()) throw badConfig("配置必须是 JSON 对象");
+        java.util.Iterator<String> names = patch.fieldNames();
+        while (names.hasNext()) {
+            String top = names.next();
+            if (!ALLOWED_TOP_KEYS.contains(top)) throw badConfig("配置包含不允许的字段：" + top);
+        }
+        JsonNode cur = get(account);
+        ObjectNode merged = cur != null && cur.isObject() ? ((ObjectNode) cur).deepCopy() : json.createObjectNode();
+        mergeObjects(merged, (ObjectNode) patch);
+        save(account, merged);
+    }
+
+    private static void mergeObjects(ObjectNode target, ObjectNode patch) {
+        patch.fields().forEachRemaining(e -> {
+            JsonNode incoming = e.getValue();
+            JsonNode old = target.get(e.getKey());
+            if (incoming != null && incoming.isObject() && old != null && old.isObject()) {
+                mergeObjects((ObjectNode) old, (ObjectNode) incoming);
+            } else {
+                target.set(e.getKey(), incoming == null ? null : incoming.deepCopy());
+            }
+        });
+    }
+
     private static ResponseStatusException badConfig(String msg) {
         return new ResponseStatusException(HttpStatus.BAD_REQUEST, msg);
     }
@@ -134,6 +177,12 @@ public class ConfigService {
      * 任何非法输入直接 400，不会落库、不会拼进 config.ini。
      */
     public void validateForUse(ObjectNode cfg) {
+        if (cfg == null) throw badConfig("配置必须是 JSON 对象");
+        java.util.Iterator<String> topNames = cfg.fieldNames();
+        while (topNames.hasNext()) {
+            String top = topNames.next();
+            if (!ALLOWED_TOP_KEYS.contains(top)) throw badConfig("配置包含不允许的字段：" + top);
+        }
         JsonNode adv = cfg.get("adv");
         if (adv != null && !adv.isNull()) {
             if (!(adv instanceof ObjectNode advObj)) throw badConfig("高级设置格式不正确");
@@ -233,8 +282,8 @@ public class ConfigService {
     /** 视觉模型配置（用户高级设置）：接口地址 SSRF 校验 + 模型/Key 校验。 */
     public record VisionConfig(String baseUrl, String model, String apiKey) {}
 
-    private static boolean visionHostAllowlisted(String host) {
-        String raw = System.getenv("SUPERSTAR_VISION_ALLOWED_HOSTS");
+    private boolean visionHostAllowlisted(String host) {
+        String raw = visionAllowedHosts;
         if (raw == null || raw.isBlank()) return false;
         for (String s : raw.split(",")) {
             if (s.trim().equalsIgnoreCase(host)) return true;
@@ -246,7 +295,7 @@ public class ConfigService {
         return host.contains(":") || host.matches("^\\d{1,3}(\\.\\d{1,3}){3}$");
     }
 
-    private static void validateVisionBaseUrl(String url) {
+    private void validateVisionBaseUrl(String url) {
         if (hasControl(url) || url.length() > 500) throw badConfig("视觉模型 Base URL 不合法");
         java.net.URI uri;
         try { uri = new java.net.URI(url); }
@@ -258,23 +307,63 @@ public class ConfigService {
             throw badConfig("视觉模型 Base URL 只允许公网 http(s) 地址");
         }
         host = host.toLowerCase(java.util.Locale.ROOT);
+        while (host.endsWith(".")) host = host.substring(0, host.length() - 1);
+        if (host.isBlank()) throw badConfig("视觉模型 Base URL 主机地址不合法");
         if (visionHostAllowlisted(host)) return;
         if (host.equals("localhost") || host.endsWith(".localhost") || host.endsWith(".local")) {
             throw badConfig("视觉模型 Base URL 不允许指向本机/内网地址（如确需本机 Ollama，请管理员设置 SUPERSTAR_VISION_ALLOWED_HOSTS）");
         }
-        if (isIpLiteral(host)) {
-            try {
-                java.net.InetAddress addr = java.net.InetAddress.getByName(host);
-                if (addr.isAnyLocalAddress() || addr.isLoopbackAddress() || addr.isSiteLocalAddress()
-                        || addr.isLinkLocalAddress() || addr.isMulticastAddress()) {
-                    throw badConfig("视觉模型 Base URL 不允许指向本机/内网/元数据地址");
+        // 不管主机名是点分 IP、十进制/十六进制 IP 还是普通域名，都统一解析并检查所有地址，
+        // 防止 2130706433、0x7f000001、localhost.、nip.io 等绕过 Java 侧 SSRF 校验。
+        try {
+            java.net.InetAddress[] addrs = java.net.InetAddress.getAllByName(host);
+            if (addrs.length == 0) throw new java.net.UnknownHostException("empty");
+            for (java.net.InetAddress addr : addrs) {
+                if (isForbiddenAddress(addr)) {
+                    throw badConfig("视觉模型 Base URL 不允许指向本机/内网/保留/元数据地址");
                 }
-            } catch (ResponseStatusException e) {
-                throw e;
-            } catch (Exception e) {
-                throw badConfig("视觉模型 Base URL 主机地址不合法");
+            }
+        } catch (ResponseStatusException e) {
+            throw e;
+        } catch (Exception e) {
+            throw badConfig("视觉模型 Base URL 主机地址无法解析或不合法");
+        }
+    }
+
+    private static boolean isForbiddenAddress(java.net.InetAddress a) {
+        if (a.isAnyLocalAddress() || a.isLoopbackAddress() || a.isSiteLocalAddress()
+                || a.isLinkLocalAddress() || a.isMulticastAddress()) return true;
+        byte[] b = a.getAddress();
+        if (b.length == 4) {
+            int x0 = b[0] & 0xFF, x1 = b[1] & 0xFF, x2 = b[2] & 0xFF, x3 = b[3] & 0xFF;
+            return x0 == 0 || x0 == 10 || x0 == 127
+                    || (x0 == 100 && x1 >= 64 && x1 <= 127)      // 100.64/10 CGNAT
+                    || (x0 == 169 && x1 == 254)                  // link-local / metadata
+                    || (x0 == 172 && x1 >= 16 && x1 <= 31)
+                    || (x0 == 192 && x1 == 168)
+                    || (x0 == 192 && x1 == 0 && x2 == 2)
+                    || (x0 == 198 && (x1 == 18 || x1 == 19))
+                    || (x0 == 198 && x1 == 51 && x2 == 100)
+                    || (x0 == 203 && x1 == 0 && x2 == 113)
+                    || x0 >= 224;
+        }
+        if (b.length == 16) {
+            int b0 = b[0] & 0xFF, b1 = b[1] & 0xFF;
+            if ((b0 & 0xFE) == 0xFC) return true; // fc00::/7 unique local
+            if (b0 == 0xFE && (b1 & 0xC0) == 0x80) return true; // fe80::/10 link local
+            if (b0 == 0xFF) return true; // multicast
+            if (b0 == 0x20 && b1 == 0x01 && (b[2] & 0xFF) == 0x0D && (b[3] & 0xFF) == 0xB8) return true; // 2001:db8::/32
+            // IPv4-mapped IPv6 ::ffff:a.b.c.d
+            boolean mapped = true;
+            for (int i = 0; i < 10; i++) if (b[i] != 0) mapped = false;
+            if (mapped && (b[10] & 0xFF) == 0xFF && (b[11] & 0xFF) == 0xFF) {
+                try {
+                    byte[] v4 = java.util.Arrays.copyOfRange(b, 12, 16);
+                    return isForbiddenAddress(java.net.InetAddress.getByAddress(v4));
+                } catch (Exception ignored) { return true; }
             }
         }
+        return false;
     }
 
     /** 当前用户的视觉模型配置（解密后的明文，仅执行任务时内部使用）。 */

@@ -20,6 +20,8 @@ public class AuthController {
     /** 唯一管理员账号（可在 application.yml 覆盖） */
     @org.springframework.beans.factory.annotation.Value("${superstar.admin-account:}")
     private String adminAccount;   // yml 兜底；优先用数据库 sys_setting
+    @org.springframework.beans.factory.annotation.Value("${superstar.token-ttl-hours:24}")
+    private long tokenTtlHours = 24;
     private final com.superstar.web.service.SettingsService settingsService;
 
     private final LoginService loginService;
@@ -205,6 +207,27 @@ public class AuthController {
         return Map.of("ok", true);
     }
 
+    /** 登出：清除当前账号的普通/管理员 Token 与过期时间（该账号其它已签发旧 Token 同样立即失效）。 */
+    @PostMapping("/logout")
+    public Map<String, Object> logout(jakarta.servlet.http.HttpServletRequest request) {
+        String raw = request.getHeader("X-Token");
+        if (raw == null || raw.isBlank()) return Map.of("ok", true);
+        String digest = com.superstar.web.service.TokenHashService.hash(raw.trim());
+        AppUser u = userMapper.selectOne(new QueryWrapper<AppUser>().eq("token", digest).last("limit 1"));
+        if (u == null) {
+            u = userMapper.selectOne(new QueryWrapper<AppUser>().eq("admin_token", digest).last("limit 1"));
+        }
+        if (u != null) {
+            userMapper.update(null, new com.baomidou.mybatisplus.core.conditions.update.UpdateWrapper<AppUser>()
+                    .eq("id", u.getId())
+                    .set("token", null).set("admin_token", null)
+                    .set("token_expires_at", null).set("admin_token_expires_at", null));
+            org.slf4j.LoggerFactory.getLogger(AuthController.class)
+                    .info("[security] logout uid={}", u.getId());
+        }
+        return Map.of("ok", true);
+    }
+
     @PostMapping("/status")
     public JsonNode status(@RequestBody Map<String, String> body) throws Exception {
         String id = body.getOrDefault("loginId", "");
@@ -327,7 +350,14 @@ public class AuthController {
         String fresh = com.superstar.web.service.TokenHashService.newToken();
         if (devKnown) u.setDeviceId(dev);
         String digest = com.superstar.web.service.TokenHashService.hash(fresh);
-        if (adminMode) u.setAdminToken(digest); else u.setToken(digest);
+        java.time.LocalDateTime tokenExpires = LocalDateTime.now().plusHours(Math.max(1, tokenTtlHours));
+        if (adminMode) {
+            u.setAdminToken(digest);
+            u.setAdminTokenExpiresAt(tokenExpires);
+        } else {
+            u.setToken(digest);
+            u.setTokenExpiresAt(tokenExpires);
+        }
         u.setLastLoginAt(LocalDateTime.now());
         if (u.getId() == null) userMapper.insert(u); else userMapper.updateById(u);
         return fresh;

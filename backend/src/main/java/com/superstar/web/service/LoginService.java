@@ -43,6 +43,16 @@ public class LoginService {
     private int maxPerIpSessions = 4;
     @Value("${superstar.login-rate-per-minute:12}")
     private int maxStartsPerMinute = 12;
+    @Value("${superstar.login-qr-max:3}")
+    private int maxQrSessions = 3;
+    @Value("${superstar.login-sms-max:8}")
+    private int maxSmsSessions = 8;
+    @Value("${superstar.login-qr-ttl-seconds:90}")
+    private long qrTtlSeconds = 90;
+    @Value("${superstar.login-sms-ttl-seconds:300}")
+    private long smsTtlSeconds = 300;
+    @Value("${superstar.login-password-ttl-seconds:180}")
+    private long passwordTtlSeconds = 180;
     /** 来源 IP -> 最近 1 分钟登录启动时间（防刷进程） */
     private final Map<String, java.util.ArrayDeque<Long>> startsByIp = new ConcurrentHashMap<>();
     private final Object admissionLock = new Object();
@@ -95,12 +105,14 @@ public class LoginService {
                 if (s.finishedAt == 0 && !s.proc.isAlive()) {
                     s.finishedAt = now;
                 }
-                // 扩展登录等用户输入可能挂很久：15 分钟没完成就回收，避免僵尸进程堆积
-                if (s.finishedAt == 0 && now - s.startedAt > 900_000L) {
+                // 按登录方式设置不同的最长存活时间：QR 轮询、短信等待、密码登录各有限额，避免僵尸进程长期占池
+                if (s.finishedAt == 0 && now - s.startedAt > ttlMs(s.method)) {
                     try { s.proc.destroyForcibly(); } catch (Exception ignored) {}
                     s.finishedAt = now;
                     ObjectNode err = json.createObjectNode();
-                    err.put("ok", false).put("error", "登录会话超时，请重新获取验证码或刷新二维码");
+                    err.put("ok", false).put("error", "qr".equals(s.method)
+                            ? "二维码登录会话超时，请刷新二维码后重试"
+                            : "登录会话超时，请重新获取验证码或刷新二维码");
                     s.result = err;
                     socket.broadcast(e.getKey(), err.toString());
                 }
@@ -124,7 +136,7 @@ public class LoginService {
                 return expired;
             });
             try { socket.cleanupCache(); } catch (Exception ignored) {}
-        }, 1, 1, java.util.concurrent.TimeUnit.MINUTES);
+        }, 10, 15, java.util.concurrent.TimeUnit.SECONDS);
     }
 
     public String start(String username, String password) throws Exception {
@@ -176,10 +188,12 @@ public class LoginService {
             long now = System.currentTimeMillis();
             int total = 0;
             int sameIp = 0;
+            int sameMethod = 0;
             for (Session old : sessions.values()) {
                 if (old.finishedAt == 0 && old.proc.isAlive()) {
                     total++;
                     if (ip.equals(old.clientIp)) sameIp++;
+                    if (method.equals(old.method)) sameMethod++;
                 }
             }
             if (total >= maxTotalSessions) {
@@ -189,6 +203,15 @@ public class LoginService {
             if (sameIp >= maxPerIpSessions) {
                 throw new org.springframework.web.server.ResponseStatusException(
                         org.springframework.http.HttpStatus.TOO_MANY_REQUESTS, "当前网络登录会话过多，请稍后重试");
+            }
+            // 匿名 QR / 短信会话各自独立小配额，防止占满全局池把账号密码登录也一起拖垮
+            if ("qr".equals(method) && sameMethod >= Math.max(1, maxQrSessions)) {
+                throw new org.springframework.web.server.ResponseStatusException(
+                        org.springframework.http.HttpStatus.TOO_MANY_REQUESTS, "当前扫码登录人数较多，请稍后重试");
+            }
+            if ("sms".equals(method) && sameMethod >= Math.max(1, maxSmsSessions)) {
+                throw new org.springframework.web.server.ResponseStatusException(
+                        org.springframework.http.HttpStatus.TOO_MANY_REQUESTS, "当前验证码登录人数较多，请稍后重试");
             }
             hist = startsByIp.computeIfAbsent(ip, k -> new java.util.ArrayDeque<>());
             synchronized (hist) {
@@ -236,6 +259,13 @@ public class LoginService {
                 throw e;
             }
         }
+    }
+
+    /** 短信发送服务端限频：同一登录会话 5 秒内不重复发，10 分钟最多 8 次。 */
+    private long ttlMs(String method) {
+        if ("qr".equals(method)) return Math.max(15, qrTtlSeconds) * 1000L;
+        if ("sms".equals(method)) return Math.max(30, smsTtlSeconds) * 1000L;
+        return Math.max(30, passwordTtlSeconds) * 1000L;
     }
 
     /** 短信发送服务端限频：同一登录会话 5 秒内不重复发，10 分钟最多 8 次。 */

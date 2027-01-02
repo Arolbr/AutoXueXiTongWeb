@@ -19,7 +19,7 @@ import java.util.stream.Collectors;
 public class ClientIpResolver {
     private final Set<String> trustedProxies;
 
-    public ClientIpResolver(@Value("${superstar.trusted-proxies:127.0.0.1,::1,0:0:0:0:0:0:0:1}") String trusted) {
+    public ClientIpResolver(@Value("${superstar.trusted-proxies:}") String trusted) {
         this.trustedProxies = Arrays.stream((trusted == null ? "" : trusted).split(","))
                 .map(ClientIpResolver::normalize)
                 .filter(s -> !s.isBlank())

@@ -66,18 +66,32 @@ public class AuthInterceptor implements HandlerInterceptor {
         String token = req.getHeader("X-Token");
         AppUser u = null;
         String authType = null;
+        boolean expired = false;
+        java.time.LocalDateTime now = java.time.LocalDateTime.now();
         if (token != null && !token.isBlank()) {
             String digest = TokenHashService.hash(token.trim());
             u = userMapper.selectOne(new QueryWrapper<AppUser>().eq("token", digest).last("limit 1"));
             if (u != null) {
-                authType = "user";
+                if (u.getTokenExpiresAt() == null || !u.getTokenExpiresAt().isAfter(now)) {
+                    expired = true;
+                    u = null;
+                } else {
+                    authType = "user";
+                }
             } else {
                 u = userMapper.selectOne(new QueryWrapper<AppUser>().eq("admin_token", digest).last("limit 1"));
-                if (u != null) authType = "admin";
+                if (u != null) {
+                    if (u.getAdminTokenExpiresAt() == null || !u.getAdminTokenExpiresAt().isAfter(now)) {
+                        expired = true;
+                        u = null;
+                    } else {
+                        authType = "admin";
+                    }
+                }
             }
         }
         if (u == null) {
-            writeJson(resp, 401, "未登录或会话过期");
+            writeJson(resp, 401, expired ? "登录已过期，请重新登录" : "未登录或会话过期");
             return false;
         }
         req.setAttribute(USER_ATTR, u);

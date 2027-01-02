@@ -160,6 +160,7 @@ export const api = {
     req<any>("/api/auth/captcha", { method: "POST", body: JSON.stringify({ loginId, value }) }),
   loginStatus: (loginId: string, mode: "user" | "admin" = "user", device = "") =>
     req<any>("/api/auth/status", { method: "POST", body: JSON.stringify({ loginId, mode, device }) }),
+  logout: () => req<{ ok: boolean }>("/api/auth/logout", { method: "POST", body: "{}" }),
 
   // ---- 普通用户扩展登录：手机验证码 / 扫码 ----
   smsStart: (phone: string, device = "") =>

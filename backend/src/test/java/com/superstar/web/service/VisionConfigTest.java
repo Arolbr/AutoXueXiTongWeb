@@ -28,7 +28,10 @@ class VisionConfigTest {
 
     @Test
     void validatesUserVisionConfigAndBlocksPrivateUrl() throws Exception {
-        ConfigService s = new ConfigService(mock(AppConfigMapper.class), mock(SecretCipher.class));
+        // 本测试环境 DNS 会把外网域名解析为 198.18.x（非公网），因此用与生产一致的白名单入口验证合法模型域名；
+        // 对 IP 字面量和绕过写法仍走真实解析校验。
+        ConfigService s = new ConfigService(mock(AppConfigMapper.class), mock(SecretCipher.class),
+                "dashscope.aliyuncs.com");
         ObjectMapper om = new ObjectMapper();
         ObjectNode ok = (ObjectNode) om.readTree("{\"vision\":{\"base_url\":\"https://dashscope.aliyuncs.com/compatible-mode/v1\",\"model\":\"qwen-vl-max\",\"api_key\":\"sk-test\"}}");
         s.validateForUse(ok);
@@ -36,6 +39,14 @@ class VisionConfigTest {
         assertThrows(ResponseStatusException.class, () -> s.validateForUse(local));
         ObjectNode meta = (ObjectNode) om.readTree("{\"vision\":{\"base_url\":\"http://169.254.169.254/latest\",\"model\":\"m\",\"api_key\":\"k\"}}");
         assertThrows(ResponseStatusException.class, () -> s.validateForUse(meta));
+        for (String badUrl : new String[]{
+                "http://2130706433:18889/v1", "http://0x7f000001:18889/v1",
+                "http://localhost.:18889/v1", "http://127.0.0.1.nip.io:18889/v1",
+                "http://[::ffff:127.0.0.1]:18889/v1"}) {
+            ObjectNode bypass = (ObjectNode) om.readTree("{\"vision\":{\"base_url\":\"" + badUrl
+                    + "\",\"model\":\"m\",\"api_key\":\"k\"}}");
+            assertThrows(ResponseStatusException.class, () -> s.validateForUse(bypass), badUrl);
+        }
         ObjectNode extra = (ObjectNode) om.readTree("{\"vision\":{\"base_url\":\"https://example.com/v1\",\"model\":\"m\",\"api_key\":\"k\",\"evil\":\"x\"}}");
         assertThrows(ResponseStatusException.class, () -> s.validateForUse(extra));
         ObjectNode bad = (ObjectNode) om.readTree("{\"vision\":{\"base_url\":\"https://example.com/v1\",\"model\":\"m\\n[ai]\",\"api_key\":\"k\"}}");

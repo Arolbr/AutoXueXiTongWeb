@@ -178,7 +178,7 @@ Windows 便携包启动脚本会自动检查环境并尝试用 `winget` 安装�
    mvn -DskipTests package
    cd ..
    set SUPERSTAR_ADMIN=你的学习通手机号
-    java -jar backend\target\superstar-web-0.1.5.jar
+java -jar backend\target\superstar-web-0.2.0.jar
    ```
 
    看到 `Started Application in x seconds` 即启动成功，默认端口 **8080**。
@@ -376,7 +376,7 @@ SuperStarWebService/
 ## 常见问题
 
 **Q：`mvn spring-boot:run` 或 `java -jar` 启动后，任务报找不到 `python-bridge/bridge.py` / `python-core`？**
-A：`application.yml` 里的 `./python-core`、`./python-bridge/bridge.py` 是相对**启动时工作目录**解析的。要么从仓库根目录运行打包后的 jar（`java -jar backend\target\superstar-web-0.1.5.jar`），要么显式设置 `SUPERSTAR_HOME` 和 `SUPERSTAR_BRIDGE` 为绝对路径（或在 `backend` 目录用 `..\python-core` / `..\python-bridge\bridge.py`）。
+A：`application.yml` 里的 `./python-core`、`./python-bridge/bridge.py` 是相对**启动时工作目录**解析的。要么从仓库根目录运行打包后的 jar（`java -jar backend\target\superstar-web-0.2.0.jar`），要么显式设置 `SUPERSTAR_HOME` 和 `SUPERSTAR_BRIDGE` 为绝对路径（或在 `backend` 目录用 `..\python-core` / `..\python-bridge\bridge.py`）。
 
 **Q：刷新课程是空的 / 502？**
 A：先在仓库根目录运行 `python python-core\tools\selftest.py`（或 `cd python-core && python tools/selftest.py`）检查 Python 核心依赖和配置，再登录后查看任务详情日志或后端服务端日志定位桥接层错误（安全整改后公开的 `/api/courses/debug` 调试接口已下线）。
@@ -420,14 +420,28 @@ A：不能。本项目只支持 MySQL 8。
 - **自动化测试/发布**：`.github/workflows/ci.yml` 含 Java/Python/Vue/打包；`build-release.ps1` 不再跳过 Maven 测试。Python `tools/selftest.py` 依赖真实 config.ini/学习通 Cookie，CI 只运行 unittest 与语法检查并说明原因。
 - **迁移**：继续幂等启动迁移（`SchemaMigrator` + `QuotaService` + `TokenHashService`），暂未自动启用 Flyway；后续按“旧库基线识别 → V1 基线 → 逐版本迁移”实施，不重建现有库。
 
-### 2027-01-02 第三方安全审计整改
+### 2027-01-02 第二轮安全评估整改（v0.2.0）
+
+- **id=18 `/api/courses` 资源耗尽（High）**：`CourseService` 增加每用户 6 次/分钟频率限制、同一用户单任务锁、全局课程查询并发信号量（默认 2，`superstar.courses-max-concurrent`），超限快速返回 429；`CourseController` 接口保持不变。
+- **id=19/id=15 XFF 限流绕过（Medium）**：`ClientIpResolver` 默认不再信任任何转发头（`superstar.trusted-proxies` 默认为空）；仅当直连来源是显式配置的受控代理时，从右向左取第一个非代理 IP，客户端伪造最左侧 XFF 无效；后端默认监听 `127.0.0.1`（`server.address` / `SERVER_ADDRESS`），需要局域网访问时显式设置；本机 ngrok 部署通过环境变量显式设置 `SUPERSTAR_TRUSTED_PROXIES=127.0.0.1,::1,0:0:0:0:0:0:0:1`。
+- **id=20 匿名 QR 会话占满登录池（Medium）**：`LoginService` 增加按登录方式的独立配额与 TTL：QR 全局最多 3 个、90 秒；短信全局最多 8 个、300 秒；密码登录 180 秒；会话清理器每 15 秒按 TTL 销毁超时会话，保证全局 20 个登录槽位始终为密码登录保留余量。
+- **id=13 Vision Base URL SSRF 候选（Low）**：Java `ConfigService` 对所有主机名（含十进制/十六进制 IP、末尾点、nip.io 等）统一 DNS 解析并拒绝私网/回环/链路本地/CGNAT/保留/组播/元数据地址；Python `config.py` 移除 DNS 缓存并在 `vision.py` 每次请求前重新校验、`allow_redirects=False`，不跟随 3xx 跳转。
+- **id=16 异常兜底 500（Low）**：`GlobalExceptionHandler` 对请求方法不支持 405、Content-Type 不支持 415、非法/畸形/深嵌套 JSON 与类型错误 400、上传过大 413 做明确映射，不再写 ERROR 堆栈。
+- **id=14 `/api/config` 健壮性（Info）**：顶层键白名单校验（拒绝 `do_exam` 等未知键与非对象 body）；`PUT /api/config` 改为递归数组合并语义，未提交字段保持原值，不再整份覆盖清空配置；读取历史配置时自动忽略脏顶层字段。
+- **id=17 Token 生命周期（Info）**：新增 `token_expires_at` / `admin_token_expires_at` 列与迁移，登录签发绝对过期时间（默认 24 小时，`superstar.token-ttl-hours`）；`AuthInterceptor` 拒绝过期/无到期时间的 Token（401「登录已过期」）；新增 `POST /api/auth/logout` 清除该账号普通/管理员 Token 与过期时间，前端「退出」先调用后端吊销再清本地登录态。
+- **id=21 请求体健壮性（Info）**：新增 `JsonBodyLimitFilter` 限制 JSON 请求体最大 256KB（`superstar.max-json-body-bytes`，超限 413），`JacksonConfig` 限制嵌套深度 64、字符串 20 万、数字 100 位；深嵌套数组/对象由 advice 返回 400 而非 500。
+- **id=7 依赖残余 CVE（Info）**：Spring Boot 保持当前仓库可选的最新 3.5.x（3.5.16，Dependabot 的 4.2.x 大版本 PR 与 MyBatis-Plus Boot3 starter 不兼容，已配置 Dependabot 忽略该大版本）；logback 覆盖升级到 1.5.38；MyBatis-Plus 3.5.19、Vite 8.4.6、plugin-vue 6.1.2、Vue/TS 锁定兼容版本；mysql-connector-j 当前可用 9.7.x 仅 9.7.0，待上游发布更高补丁后由 Dependabot 跟进。
+- **CI 失败修复**：原 OWASP Dependency-Check job 因 NVD 无 API Key 返回 429 导致每次 CI 失败；CI 改用无密钥、稳定的官方 OSV-Scanner reusable workflow（`v2.8.1`，结果上传 Code Scanning，`fail-on-vuln: false` 仅报告不阻断），保留 `npm audit --audit-level=high` 作为阻断检查与 Maven OWASP 插件供本地使用；Dependabot 忽略不兼容的大版本自动 PR。
+- **版本统一**：`backend/pom.xml`、`application.yml`、`VersionController`、`frontend/package.json`、`frontend/package-lock.json`、打包模板 `bootstrap.ps1` / `start.sh`、README 与发布 tag 约定全部更新为 **0.2.0 / `v0.2.0`**。
+
+### 2027-01-02 第一轮第三方安全审计整改
 
 - **P0 生产安全启动检查**：新增 `ProductionSecurityGuard`，生产 profile/环境启动时强制校验外部 `SUPERSTAR_SECRET_KEY`（Base64 32 字节）、`prod` profile 启用 `require-external-secret=true`、`DB_USER`/`DB_PASSWORD` 已配置且非 root/空口令/常见弱口令，否则直接阻止启动。
 - **P1 短信验证码限流**：新增 Redis 固定窗口 `PublicRateLimiter`（Redis 不可用时本机内存降级）与真实客户端 IP 解析 `ClientIpResolver`（仅信任本机代理的 `X-Forwarded-For`，从右向左取第一个非代理地址，防伪造）；`/api/auth/sms/captcha/new` 每 IP 5 次/分钟、全局 150 次/分钟，`/verify` 每 IP 15 次/分钟、全局 180 次/分钟；失败达到 8 次封禁 10 分钟；`SmsCaptchaService` 增加外部请求并发信号量（4）与原子挑战计数（400）；请求体由 Spring 限制在合理范围，验证坐标严格限定 3 个且必须在 320×160 内。
 - **P1 人脸文件解析加固（功能仍默认停用）**：`FaceController` 增加扩展名/魔数校验、图片 12MB / y4m 80MB 大小限制、每用户 3 次/分钟上传限流、同一用户单任务锁、全局转换并发信号量；Python 子进程超时后强制终止进程树；转换改为先写 staging 文件再原子替换，失败不破坏旧文件；清空人脸时限制只删除 `data/face` 下文件。`python-core/tools/prep_face.py` 严格校验 Y4M 头（YUV4MPEG2、宽高/偶数/最大像素、仅 C420 系列、FRAME 标记、完整帧长度）以及图片格式/宽高/总像素/文件大小。
 - **P1 公共接口资源限制**：`BackgroundController` 的 `/api/bg`、`/api/bg/raw` 增加每 IP/全局限流；`/raw` 改为流式读取并硬限制响应体 5MB（超出立即中止，413），同时校验图片魔数（JPEG/PNG/WebP/GIF），不再无限缓冲上游响应。
 - **P2 XSS / Token**：确认 `frontend/src` 当前不存在 `v-html` / `innerHTML` / `outerHTML` / `insertAdjacentHTML` / `document.write` / `eval` 动态 HTML 注入点；CI 增加静态检查禁止新增这些危险 sink；CSP 收紧为 `script-src 'self'`；Token 仍存 localStorage（为兼容现有登录/ngrok），未来迁移 HttpOnly Cookie 时需同步 CSRF 与 WS ticket 设计。
-- **P2 依赖升级与扫描**：前端 Vite 5.4.3 → 8.4.6、`@vitejs/plugin-vue` 5.x → 6.1.2（修复 dev server 相关公告；`npm audit` 0 漏洞）；后端 Spring Boot 3.3.5 → 3.5.16、MyBatis-Plus 3.5.7 → 3.5.19；新增 `.github/dependabot.yml`、CI 的 `npm audit --audit-level=high`、OWASP Dependency-Check Maven 扫描 job 与危险 DOM sink 检查。
+- **P2 依赖升级与扫描**：前端 Vite 5.4.3 → 8.4.6、`@vitejs/plugin-vue` 5.x → 6.1.2（修复 dev server 相关公告；`npm audit` 0 漏洞）；后端 Spring Boot 3.3.5 → 3.5.16、MyBatis-Plus 3.5.7 → 3.5.19；新增 `.github/dependabot.yml`、CI 的 `npm audit --audit-level=high`、OSV-Scanner 依赖扫描 job（原 OWASP NVD 在线更新因 429 改为本地可选/Maven 插件）与危险 DOM sink 检查。
 - **P2 安全审计日志**：验证码限流/封禁/校验失败、越权访问管理员接口、歧义路径、人脸上传限流/超时/失败、背景图超限/限流等均写入 `[security]` 服务端日志（含 IP/UID，敏感 Token/密码/密钥不落日志）。
 
 ### 2026-12-25 安全评估报告整改
@@ -492,7 +506,7 @@ A：不能。本项目只支持 MySQL 8。
 
 见 [docs/CHANGELOG.md](docs/CHANGELOG.md)。当前版本对应核心 `Kanade-2.11 version`。
 
-> **版本发布约定**：GitHub Release 的标签统一使用 `v` + `frontend/package.json` 中的 `version`（当前为 `v0.1.5`）。发布前请先提交并推送本轮修改，再在该提交上打标签并创建 Release，确保页脚默认的「项目源码」和「AGPL-3.0」链接指向包含许可证及对应版本代码的标签。
+> **版本发布约定**：GitHub Release 的标签统一使用 `v` + `frontend/package.json` 中的 `version`（当前为 `v0.2.0`）。发布前请先提交并推送本轮修改，再在该提交上打标签并创建 Release，确保页脚默认的「项目源码」和「AGPL-3.0」链接指向包含许可证及对应版本代码的标签。
 
 ---
 

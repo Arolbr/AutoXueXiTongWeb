@@ -1,5 +1,7 @@
 server:
   port: 8080
+  # 默认只监听本机回环（ngrok/本机反代接入）；需要局域网直连时显式设置 SERVER_ADDRESS=0.0.0.0
+  address: ${SERVER_ADDRESS:127.0.0.1}
   error:
     include-message: never       # 生产安全：默认不回显内部异常信息；业务错误由 GlobalExceptionHandler 返回安全中文提示
     include-stacktrace: never
@@ -52,12 +54,21 @@ superstar:
   face-max-concurrent: ${SUPERSTAR_FACE_MAX_CONCURRENT:2}
   face-max-image-mb: ${SUPERSTAR_FACE_MAX_IMAGE_MB:12}
   face-max-y4m-mb: ${SUPERSTAR_FACE_MAX_Y4M_MB:80}
-  # 受信任反向代理（直连来源为这些地址时才采信 X-Forwarded-For，用于 ngrok/本机代理下的真实 IP 限流）
-  trusted-proxies: ${SUPERSTAR_TRUSTED_PROXIES:127.0.0.1,::1,0:0:0:0:0:0:0:1}
+  # 受信任反向代理（默认空=不信任任何转发头）；仅在明确由受控反代清洗/追加 XFF 时才配置，例如本机 ngrok：
+  # SUPERSTAR_TRUSTED_PROXIES=127.0.0.1,::1,0:0:0:0:0:0:0:1（并保持 SERVER_ADDRESS=127.0.0.1）
+  trusted-proxies: ${SUPERSTAR_TRUSTED_PROXIES:}
   # 登录接口资源保护（未登录接口会拉起 Python 子进程）
   login-max-total: 20           # 全局最大同时进行中的登录会话
   login-max-per-ip: 4           # 单 IP 最大并发登录会话
   login-rate-per-minute: 12     # 单 IP 每分钟最多发起多少次登录
+  login-qr-max: 3               # 全局匿名扫码登录独立配额，避免占满登录池
+  login-sms-max: 8              # 全局短信登录独立配额
+  login-qr-ttl-seconds: 90      # 扫码登录会话最长存活时间
+  login-sms-ttl-seconds: 300    # 短信登录会话最长存活时间
+  login-password-ttl-seconds: 180
+  token-ttl-hours: 24           # 会话 Token 绝对有效期（小时）
+  courses-max-concurrent: 2     # 全局同时获取课程列表的 bridge 进程上限
+  max-json-body-bytes: 262144   # JSON 请求体最大字节数（256KB）
   # WebSocket 跨域来源白名单（逗号分隔的 Origin 模式）；同源连接始终自动允许。
   # 例如给独立前端域名/开发端口放行：SUPERSTAR_WS_ORIGINS=https://app.example.com,http://localhost:[*]
   ws-allowed-origin-patterns: ${SUPERSTAR_WS_ORIGINS:http://localhost:[*],http://127.0.0.1:[*],https://localhost:[*],https://127.0.0.1:[*],https://*.ngrok-free.dev,https://*.ngrok-free.app,https://*.ngrok.app,https://*.ngrok.io}
@@ -73,7 +84,7 @@ superstar:
   require-external-secret: ${SUPERSTAR_REQUIRE_EXTERNAL_SECRET:false}
   # 未设置 SPRING_PROFILES_ACTIVE=prod 时，也可用 SUPERSTAR_ENV=production 触发生产安全策略
   env: ${SUPERSTAR_ENV:}
-  app-version: 0.1.5
+  app-version: 0.2.0
   log-retention:
     debug-days: ${SUPERSTAR_LOG_KEEP_DEBUG_DAYS:5}
     info-days: ${SUPERSTAR_LOG_KEEP_INFO_DAYS:30}

@@ -3,6 +3,13 @@
 版本号跟随 Python 核心：核心 `Kanade-2.11` 对应本服务这一批改动。
 每个版本按「功能 / 修复 / 安全」分组记录，一行一条。
 
+## 0.2.0（第二轮安全加固与 CI 修复）
+
+- **版本**：后端 pom / application.yml app-version / VersionController / 前端 package.json 与 lock / 打包模板 / README 发布约定统一升级为 `0.2.0`（Release tag `v0.2.0`）。
+- **安全（第二轮评估整改）**：`GET /api/courses` 增加每用户频率限制、单用户锁与全局 bridge 并发信号量（默认 2）；QR/短信/密码登录分别设置独立全局配额与 TTL（QR 3 个/90s、短信 8 个/300s、密码 180s）；`ClientIpResolver` 默认不信任转发头，仅显式配置受控代理才解析 XFF，后端默认仅监听 127.0.0.1；Vision Base URL 统一 DNS 解析拒绝私网/保留/元数据并禁重定向；`GlobalExceptionHandler` 将 400/405/413/415 正确映射不再刷 ERROR 堆栈；`PUT /api/config` 顶层白名单+递归合并更新；Token 增加绝对过期（默认 24h）与 `/api/auth/logout` 吊销；JSON 请求体 256KB 上限 + Jackson 嵌套深度 64 限制。
+- **安全（依赖与 CI）**：logback 升级 1.5.38，Vite 8.4.6 + plugin-vue 6.1.2，npm audit 0；CI 用官方 OSV-Scanner 替代 NVD 429 的 OWASP 在线 job（保留 npm audit 阻断与 Maven OWASP 插件），Dependabot 忽略不兼容的 Spring Boot 4.x/前端大版本自动 PR。
+- **测试**：新增 Token 过期/无到期时间 401、XFF 伪造/空信任默认、Vision 十进制/十六进制/localhost./nip.io 绕过、配置未知顶层键等回归用例；后端测试全部通过，Python prep_face 安全测试保持通过。
+
 ## 0.1.5（版本统一更新）
 
 - 联系管理员 / 系统设置：管理员端新增「系统设置」标签页，支持上传「群二维码或联系方式二维码图片添加」（PNG/JPG/GIF/WEBP，≤3MB，按文件头魔数校验、拒绝 SVG/HTML；存储于新表 `app_contact_qr`，仅管理员 Token 可上传/删除）；用户登录后自动弹窗显示二维码及「如果刷课中出现问题或无法解决的困难请扫码反馈」，用户端右下角新增「联系管理员」浮动按钮可随时重新打开最新二维码；接口 `GET /api/contact/qr`（登录用户）、`GET/POST/DELETE /api/admin/contact-qr`（管理员）。

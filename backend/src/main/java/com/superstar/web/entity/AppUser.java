@@ -21,6 +21,8 @@ public class AppUser {
     /** 人脸假摄像头视频（Y4M）的相对路径，空=走人工 */
     private String faceY4m;           // 普通会话
     private String adminToken;      // 管理员会话（与普通会话互不影响）           // 网页会话令牌
+    private LocalDateTime tokenExpiresAt;
+    private LocalDateTime adminTokenExpiresAt;
     private String cxCookies;       // 学习通 cookie 快照（JSON）
     private Integer quota;
     /** 1 = 管理员 */

@@ -31,7 +31,11 @@ public class ConfigController {
     @PutMapping
     public Map<String, Object> save(@RequestBody JsonNode body, HttpServletRequest req) {
         AppUser u = (AppUser) req.getAttribute("appUser");
-        service.save(u.getCxUsername(), body);
+        if (body == null || !body.isObject()) {
+            throw new org.springframework.web.server.ResponseStatusException(
+                    org.springframework.http.HttpStatus.BAD_REQUEST, "配置必须是 JSON 对象");
+        }
+        service.merge(u.getCxUsername(), body);
         return Map.of("ok", true);
     }
 }

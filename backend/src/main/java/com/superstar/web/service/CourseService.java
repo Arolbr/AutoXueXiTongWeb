@@ -17,6 +17,9 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.Semaphore;
+import java.util.concurrent.locks.ReentrantLock;
 
 /** 拉取当前账号“进行中的课程”，给前端做多选下拉。 */
 @Service
@@ -24,9 +27,15 @@ public class CourseService {
 
     private final ObjectMapper json = new ObjectMapper();
     private final CookieVault cookieVault;
+    private final PublicRateLimiter rateLimiter;
+    private final Semaphore courseSlots;
+    private final ConcurrentHashMap<Long, ReentrantLock> userLocks = new ConcurrentHashMap<>();
 
-    public CourseService(CookieVault cookieVault) {
+    public CourseService(CookieVault cookieVault, PublicRateLimiter rateLimiter,
+                         @Value("${superstar.courses-max-concurrent:2}") int maxConcurrent) {
         this.cookieVault = cookieVault;
+        this.rateLimiter = rateLimiter;
+        this.courseSlots = new Semaphore(Math.max(1, Math.min(maxConcurrent, 8)), true);
     }
 
     @Value("${superstar.python}")
@@ -70,6 +79,32 @@ public class CourseService {
     }
 
     public List<Map<String, String>> list(AppUser user) throws Exception {
+        long uid = user.getId() != null ? user.getId()
+                : (long) Math.abs(String.valueOf(user.getCxUsername()).hashCode());
+        if (!rateLimiter.allow("rl:courses:user:" + uid, 6, 60_000L)) {
+            throw new org.springframework.web.server.ResponseStatusException(
+                    org.springframework.http.HttpStatus.TOO_MANY_REQUESTS, "刷新课程过于频繁，请稍后再试");
+        }
+        ReentrantLock lock = userLocks.computeIfAbsent(uid, k -> new ReentrantLock());
+        if (!lock.tryLock()) {
+            throw new org.springframework.web.server.ResponseStatusException(
+                    org.springframework.http.HttpStatus.TOO_MANY_REQUESTS, "正在获取课程列表，请稍候");
+        }
+        if (!courseSlots.tryAcquire()) {
+            lock.unlock();
+            throw new org.springframework.web.server.ResponseStatusException(
+                    org.springframework.http.HttpStatus.TOO_MANY_REQUESTS, "课程查询任务较多，请稍后再试");
+        }
+        try {
+            return listInternal(user);
+        } finally {
+            courseSlots.release();
+            lock.unlock();
+            if (!lock.hasQueuedThreads()) userLocks.remove(uid, lock);
+        }
+    }
+
+    private List<Map<String, String>> listInternal(AppUser user) throws Exception {
         Path dir = Path.of("data", "cookies");
         Files.createDirectories(dir);
         Path cookie = dir.resolve("cookies-" + user.getId() + ".json");

@@ -8,6 +8,16 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 class ClientIpResolverTest {
 
     @Test
+    void defaultEmptyTrustedProxiesIgnoresForwardedHeadersEvenFromLoopback() {
+        ClientIpResolver resolver = new ClientIpResolver("");
+        MockHttpServletRequest req = new MockHttpServletRequest();
+        req.setRemoteAddr("127.0.0.1");
+        req.addHeader("X-Forwarded-For", "203.0.113.9");
+        req.addHeader("X-Real-IP", "203.0.113.9");
+        assertEquals("127.0.0.1", resolver.resolve(req));
+    }
+
+    @Test
     void trustedLoopbackProxyUsesFirstValidForwardedIp() {
         ClientIpResolver resolver = new ClientIpResolver("127.0.0.1,::1");
         MockHttpServletRequest req = new MockHttpServletRequest();

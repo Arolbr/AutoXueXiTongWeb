@@ -135,6 +135,11 @@ class VisionAnswerer:
             "Authorization": f"Bearer {self.vc.api_key}",
         }
 
+        # 调用前重新解析并校验端点，且禁止跟随重定向（防止公网端点 30x 跳转到内网）。
+        from .config import _vision_url_allowed
+        if not _vision_url_allowed(self.vc.endpoint):
+            log.warning("图片识别端点未通过公网地址校验，已拒绝请求")
+            return None
         # 简单限速
         time.sleep(0.3)
         try:
@@ -144,6 +149,7 @@ class VisionAnswerer:
                 json=body,
                 timeout=max(30, self.cfg.ai.timeout),
                 proxies=self.cfg.network.proxies or None,
+                allow_redirects=False,
             )
         except requests.RequestException as exc:
             log.warning("图片识别请求失败: %s", exc)

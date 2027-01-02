@@ -23,6 +23,8 @@ class ConfigSecurityTest {
     @Test
     void rejectsInjectionInEngineValueAndUnknownSections() throws Exception {
         ConfigService s = svc();
+        assertThrows(ResponseStatusException.class, () -> s.validateForUse(obj("{\"do_exam\":true}")));
+        assertThrows(ResponseStatusException.class, () -> s.validateForUse(obj("{\"unknown\":1}")));
         ObjectNode bad = obj("{\"adv\":{\"video.engine\":\"browser\\nchrome_path = C:/tmp/evil.exe\"}}");
         assertThrows(ResponseStatusException.class, () -> s.validateForUse(bad));
         ObjectNode unknown = obj("{\"adv\":{\"vision.base_url\":\"http://127.0.0.1:9\"}}");

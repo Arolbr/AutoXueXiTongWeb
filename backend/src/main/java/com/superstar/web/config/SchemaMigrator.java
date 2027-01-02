@@ -38,6 +38,8 @@ public class SchemaMigrator implements ApplicationRunner {
             new Col("app_user", "device_id", "ALTER TABLE app_user ADD COLUMN device_id VARCHAR(64)"),
             new Col("app_user", "face_y4m", "ALTER TABLE app_user ADD COLUMN face_y4m VARCHAR(255)"),
             new Col("app_user", "admin_token", "ALTER TABLE app_user ADD COLUMN admin_token VARCHAR(64)"),
+            new Col("app_user", "token_expires_at", "ALTER TABLE app_user ADD COLUMN token_expires_at TIMESTAMP NULL"),
+            new Col("app_user", "admin_token_expires_at", "ALTER TABLE app_user ADD COLUMN admin_token_expires_at TIMESTAMP NULL"),
             new Col("app_user", "ban_flags", "ALTER TABLE app_user ADD COLUMN ban_flags VARCHAR(255)"),
             new Col("app_user", "task_window_hours", "ALTER TABLE app_user ADD COLUMN task_window_hours INT NOT NULL DEFAULT 24"),
             new Col("app_user", "task_max_launches", "ALTER TABLE app_user ADD COLUMN task_max_launches INT NOT NULL DEFAULT 0"),
@@ -54,6 +56,8 @@ public class SchemaMigrator implements ApplicationRunner {
     );
 
     private final JdbcTemplate jdbc;
+    @org.springframework.beans.factory.annotation.Value("${superstar.token-ttl-hours:24}")
+    private long tokenTtlHours;
 
     public SchemaMigrator(JdbcTemplate jdbc) {
         this.jdbc = jdbc;
@@ -71,6 +75,16 @@ public class SchemaMigrator implements ApplicationRunner {
                 } catch (Exception e) {
                     log.debug("补列跳过 {}.{}: {}", col.table(), col.column(), e.toString());
                 }
+            }
+            // 给升级前已存在但还没有过期时间的 Token 补一个统一到期时间（默认 24 小时），
+            // 之后登录签发的新 Token 由 AuthController 写入各自的绝对过期时间。
+            java.sql.Timestamp initialExpiry = java.sql.Timestamp.valueOf(
+                    java.time.LocalDateTime.now().plusHours(Math.max(1, tokenTtlHours)));
+            try {
+                jdbc.update("UPDATE app_user SET token_expires_at = ? WHERE token IS NOT NULL AND token_expires_at IS NULL", initialExpiry);
+                jdbc.update("UPDATE app_user SET admin_token_expires_at = ? WHERE admin_token IS NOT NULL AND admin_token_expires_at IS NULL", initialExpiry);
+            } catch (Exception e) {
+                log.warn("Token 过期时间初始化失败: {}", e.toString());
             }
         } catch (Exception e) {
             log.warn("结构检查失败（可忽略）: {}", e.toString());

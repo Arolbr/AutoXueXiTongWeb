@@ -1,4 +1,4 @@
-﻿<#
+<#
   SuperStar Web 一键启动
   - 检测环境（Java / MySQL / Python / 依赖 / 浏览器）
   - 缺失时尝试 winget 自动安装
@@ -265,7 +265,7 @@ if (-not $ngrok) {
 
 Set-Location $Root
 try {
-& $java "-Xmx1g" "-Dfile.encoding=UTF-8" -jar "superstar-web-0.1.5.jar" "--server.port=$port"
+& $java "-Xmx1g" "-Dfile.encoding=UTF-8" -jar "superstar-web-0.2.0.jar" "--server.port=$port"
 } finally {
     if ($ngrokProc -and -not $ngrokProc.HasExited) {
         try { Stop-Process -Id $ngrokProc.Id -Force -ErrorAction SilentlyContinue } catch { }

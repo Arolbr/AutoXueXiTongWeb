@@ -69,6 +69,8 @@ CREATE TABLE IF NOT EXISTS app_user (
   device_id VARCHAR(64),
   face_y4m VARCHAR(255),
   admin_token VARCHAR(64),
+  token_expires_at TIMESTAMP NULL,
+  admin_token_expires_at TIMESTAMP NULL,
   cx_cookies LONGTEXT,
   quota INT DEFAULT 1,
   is_admin INT DEFAULT 0,

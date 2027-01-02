@@ -267,7 +267,9 @@ function onLogged(p: { name: string; admin: boolean }) {
   }
 }
 
-function logout() {
+async function logout() {
+  // 先通知后端吊销该账号当前 Token（绝对到期 + 登出吊销），再清理本地登录态
+  try { await api.logout(); } catch { /* 网络失败也允许清除本地登录态 */ }
   stopUserSocket();
   if (adminMode.value) { setToken("", true); localStorage.removeItem("admin_who"); }
   else { setToken(""); localStorage.removeItem("who"); }

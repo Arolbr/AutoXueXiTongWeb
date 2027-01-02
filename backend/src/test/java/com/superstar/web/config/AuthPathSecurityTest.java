@@ -27,6 +27,8 @@ class AuthPathSecurityTest {
     private AppUser admin(boolean admin) {
         AppUser u = new AppUser();
         u.setId(1L); u.setIsAdmin(admin ? 1 : 0); u.setBanned(0);
+        u.setTokenExpiresAt(java.time.LocalDateTime.now().plusHours(1));
+        u.setAdminTokenExpiresAt(java.time.LocalDateTime.now().plusHours(1));
         return u;
     }
 
@@ -79,5 +81,29 @@ class AuthPathSecurityTest {
         HttpServletResponse resp = resp();
         assertFalse(i.preHandle(req, resp, new Object()));
         verify(resp).setStatus(403);
+    }
+
+    @Test
+    void expiredOrUndatedTokenIsRejectedWith401() throws Exception {
+        AppUserMapper mapper = mock(AppUserMapper.class);
+        TokenHashService hashes = new TokenHashService(mock(org.springframework.jdbc.core.JdbcTemplate.class));
+        AuthInterceptor i = new AuthInterceptor(mapper, hashes);
+        HttpServletRequest req = mock(HttpServletRequest.class);
+        when(req.getRequestURI()).thenReturn("/api/tasks");
+        when(req.getHeader("X-Token")).thenReturn("old-token");
+        when(req.getContextPath()).thenReturn("");
+        AppUser expired = admin(false);
+        expired.setTokenExpiresAt(java.time.LocalDateTime.now().minusMinutes(1));
+        when(mapper.selectOne(any())).thenReturn(expired, (AppUser) null);
+        HttpServletResponse resp = resp();
+        assertFalse(i.preHandle(req, resp, new Object()));
+        verify(resp).setStatus(401);
+
+        AppUser undated = admin(false);
+        undated.setTokenExpiresAt(null);
+        when(mapper.selectOne(any())).thenReturn(undated, (AppUser) null);
+        HttpServletResponse resp2 = resp();
+        assertFalse(i.preHandle(req, resp2, new Object()));
+        verify(resp2).setStatus(401);
     }
 }

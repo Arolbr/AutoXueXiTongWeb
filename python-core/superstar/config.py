@@ -10,7 +10,6 @@ import os
 import socket
 from dataclasses import dataclass, field
 import os
-from functools import lru_cache
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
@@ -186,7 +185,6 @@ class VideoCfg:
     show_progress: bool = True           # 终端进度条
 
 
-@lru_cache(maxsize=32)
 def _host_is_public(host: str) -> bool:
     try:
         infos = socket.getaddrinfo(host, None)
@@ -210,9 +208,11 @@ def _vision_url_allowed(url: str) -> bool:
         p = urlparse(url)
         if p.scheme not in ("http", "https") or not p.hostname:
             return False
-        host = p.hostname.lower()
+        host = p.hostname.lower().rstrip(".")
+        if not host:
+            return False
         allowed = {x.strip().lower() for x in os.environ.get("SUPERSTAR_VISION_ALLOWED_HOSTS", "").split(",") if x.strip()}
-        if host in allowed:
+        if host in allowed or host in {x.rstrip(".") for x in allowed}:
             return True
         return _host_is_public(host)
     except Exception:  # noqa: BLE001
